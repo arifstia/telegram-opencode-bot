@@ -562,6 +562,7 @@ async function getWorkDirs(sessionId) {
 function buildSystemPrompt(dirs) {
   return (
     `[Info sistem dari bot Telegram — bukan bagian dari permintaan]\n` +
+    `Identitasmu: model NVIDIA Nemotron 3.5 Lightning (nvidia/nemotron-3.5-lightning-30b-a3b) yang berjalan lewat OpenCode di bot Telegram ini. Jangan mengaku sebagai model lain (Muse/ChatGPT/dll).\n` +
     `Kamu dikendalikan lewat bot Telegram. Aturan:\n` +
     `1. Selalu akhiri dengan jawaban/ringkasan TEKS yang jelas, meski sudah memakai tool. Balas dalam bahasa yang sama dengan pengguna.\n` +
     `2. Simpan file hasil kerja (gambar, script, dokumen, video, audio) di folder: ${dirs.outbox}\n` +
@@ -866,7 +867,7 @@ async function callAgent({ sessionId, prompt, attachFiles, dirs, prefs, signal }
     try {
       const rawGen = await generateChat(
         sessionId,
-        prompt + "\n\n[Instruksi bot: jawab langsung dengan teks/kode lengkap di balasanmu. Jangan memanggil tool apa pun.]",
+        prompt + "\n\n[Instruksi bot: jawab langsung dengan teks/kode lengkap di balasanmu. Jangan memanggil tool apa pun. Jika ditanya identitasmu, jawab bahwa kamu adalah model NVIDIA Nemotron 3.5 Lightning yang berjalan lewat OpenCode.]",
         {},
         signal
       );
@@ -913,7 +914,7 @@ async function callAgent({ sessionId, prompt, attachFiles, dirs, prefs, signal }
       console.warn("⚠️ prompt+wait selesai tanpa teks, fallback generate teks-langsung");
       const genRaw = await generateChat(
         sessionId,
-        prompt + "\n\n[Instruksi bot: jawab langsung dengan teks/kode lengkap di balasanmu. Jangan memanggil tool apa pun.]",
+        prompt + "\n\n[Instruksi bot: jawab langsung dengan teks/kode lengkap di balasanmu. Jangan memanggil tool apa pun. Jika ditanya identitasmu, jawab bahwa kamu adalah model NVIDIA Nemotron 3.5 Lightning yang berjalan lewat OpenCode.]",
         {},
         signal
       );
