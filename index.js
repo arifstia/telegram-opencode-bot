@@ -9,7 +9,7 @@ import ffmpegInstaller from "@ffmpeg-installer/ffmpeg";
 import fs from "fs";
 import path from "path";
 import os from "os";
-import { fileURLToPath } from "url";
+import { fileURLToPath, pathToFileURL } from "url";
 
 config();
 
@@ -470,7 +470,10 @@ function extractText(m) {
     return m.content.map((p) => (typeof p === "string" ? p : p?.text || "")).join("");
   }
   if (Array.isArray(m.parts)) {
-    return m.parts.map((p) => (typeof p === "string" ? p : p?.text || "")).join("");
+    return m.parts
+      .filter((p) => typeof p === "string" || !p?.type || p.type === "text")
+      .map((p) => (typeof p === "string" ? p : p?.text || ""))
+      .join("\n");
   }
   return "";
 }
@@ -553,7 +556,7 @@ async function getWorkDirs(sessionId) {
   return dirs;
 }
 
-function buildPrimer(dirs) {
+function buildSystemPrompt(dirs) {
   return (
     `[Info sistem dari bot Telegram — bukan bagian dari permintaan]\n` +
     `Kamu dikendalikan lewat bot Telegram. Aturan:\n` +
@@ -564,10 +567,10 @@ function buildPrimer(dirs) {
     `3. Lampiran dari pengguna (foto/dokumen/video) disimpan di: ${dirs.inbox}. Path-nya disebut di pesan. ` +
     `Untuk gambar, buka/baca file tersebut agar kamu bisa melihat isinya.\n` +
     `4. Jika diminta membuat gambar, pakai tool/MCP pembuat gambar bila ada; kalau tidak, buat lewat kode ` +
-    `(mis. Python PIL/matplotlib, atau SVG lalu konversi ke PNG) dan simpan sebagai file.\n\n` +
-    `Permintaan pengguna:\n`
+    `(mis. Python PIL/matplotlib, atau SVG lalu konversi ke PNG) dan simpan sebagai file.\n`
   );
 }
+const buildPrimer = (dirs) => buildSystemPrompt(dirs) + "\nPermintaan pengguna:\n";
 
 // ----- Deteksi file hasil -----
 const IMAGE_EXT = new Set([".jpg", ".jpeg", ".png", ".webp", ".bmp"]);
@@ -732,7 +735,10 @@ async function flushAttachments(ctx, items, caption) {
     (hasImage
       ? `Buka file gambar di atas dengan tool baca file untuk melihat isinya sebelum menjawab.`
       : `Baca file di atas bila diperlukan (file audio/video hanya bisa diproses jika ada tool-nya).`);
-  await submitPrompt(ctx, prompt, sessionId);
+  const fileParts = saved
+    .filter((s) => s.kind === "gambar" || /\.pdf$/i.test(s.name))
+    .map((s) => ({ path: s.path, name: s.name, mime: guessMime(s.name) }));
+  await submitPrompt(ctx, prompt, sessionId, fileParts);
 }
 
 // Album (beberapa foto sekaligus) digabung jadi satu prompt.
@@ -755,11 +761,11 @@ function queueAttachment(ctx, item) {
 }
 
 // ----- Antrian & eksekusi -----
-async function submitPrompt(ctx, prompt, sessionId = null) {
+async function submitPrompt(ctx, prompt, sessionId = null, files = []) {
   sessionId = sessionId || (await ensureSession(ctx));
   if (!sessionId) return;
   const q = getQueue(ctx.chat.id);
-  q.items.push({ ctx, sessionId, prompt, stopped: false, abort: null });
+  q.items.push({ ctx, sessionId, prompt, files, stopped: false, abort: null });
   if (q.running) {
     await ctx.reply(`📥 Masuk antrian (#${q.items.length}). Ketik /stop untuk membatalkan.`).catch(() => {});
     return;
@@ -799,6 +805,7 @@ async function stopChat(chatId) {
     q.current.stopped = true;
     q.current.abort?.abort(new DOMException("Dihentikan pengguna", "AbortError"));
     // Best-effort: minta server OpenCode ikut membatalkan (endpoint bisa berbeda antar versi; error diabaikan).
+    ocPost(`/session/${q.current.sessionId}/abort`, {}, 10000).catch(() => {});
     ocPost(`/api/session/${q.current.sessionId}/abort`, {}, 10000).catch(() => {});
   }
   return { stopped, dropped };
@@ -813,8 +820,7 @@ bot.command("stop", cmdStop);
 
 async function lastAssistantText(sessionId) {
   try {
-    const msgs = await getSessionContext(sessionId);
-    const list = Array.isArray(msgs) ? msgs : [];
+    const list = await getMessages(sessionId);
     for (let i = list.length - 1; i >= 0; i--) {
       const role = msgRole(list[i]);
       if (role === "user") break; // jangan ambil jawaban dari turn sebelumnya
@@ -827,11 +833,51 @@ async function lastAssistantText(sessionId) {
   return "";
 }
 
+async function getMessages(sessionId) {
+  for (const p of [`/session/${sessionId}/message`, `/api/session/${sessionId}/context`]) {
+    try {
+      const res = await ocGet(p);
+      const d = res.data ?? res;
+      if (Array.isArray(d)) return d;
+    } catch { /* coba berikutnya */ }
+  }
+  return [];
+}
+
+const MIME_BY_EXT = { ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp", ".gif": "image/gif", ".pdf": "application/pdf" };
+const guessMime = (name) => MIME_BY_EXT[path.extname(name || "").toLowerCase()] || "application/octet-stream";
+
+// Mode API: "auto" (coba /session/:id/message, kalau tidak ada pakai /generate), "message", atau "generate".
+let apiMode = (process.env.OPENCODE_API_MODE || "auto").toLowerCase();
+
+// POST /session/:id/message menjalankan agent penuh (tool, edit file, bash) dan menunggu sampai selesai.
+async function callAgent({ sessionId, prompt, attachFiles, dirs, prefs, signal }) {
+  if (apiMode !== "generate") {
+    try {
+      const parts = [{ type: "text", text: prompt }];
+      for (const f of attachFiles) parts.push({ type: "file", mime: f.mime, filename: f.name, url: pathToFileURL(f.path).href });
+      const body = { parts, system: buildSystemPrompt(dirs) };
+      if (prefs.model) body.model = { providerID: prefs.model.providerID, modelID: prefs.model.id };
+      if (prefs.agent) body.agent = prefs.agent;
+      const raw = await ocPost(`/session/${sessionId}/message`, body, GENERATE_TIMEOUT_MS, signal);
+      const res = raw?.data ?? raw;
+      const err = res?.info?.error;
+      if (err) throw new Error(err.data?.message || err.message || err.name || "OpenCode mengembalikan error");
+      return { text: extractText({ parts: res?.parts }).trim(), raw: res, mode: "message" };
+    } catch (e) {
+      if (apiMode === "message" || !/^(404|405)\b|bukan JSON/.test(String(e.message))) throw e;
+      console.warn("⚠️ /session/:id/message tidak tersedia, mencoba /generate:", String(e.message).slice(0, 120));
+    }
+  }
+  const raw = await generateChat(sessionId, buildPrimer(dirs) + prompt, {}, signal);
+  apiMode = "generate";
+  return { text: extractGenerateText(raw), raw, mode: "generate" };
+}
+
 async function runChat(item) {
-  const { ctx, sessionId, prompt } = item;
+  const { ctx, sessionId, prompt, files: attachFiles = [] } = item;
   const chatId = ctx.chat.id;
   const dirs = await getWorkDirs(sessionId);
-  const fullPrompt = primedSessions.has(sessionId) ? prompt : buildPrimer(dirs) + prompt;
   item.abort = new AbortController();
   const startedAt = Date.now();
 
@@ -848,34 +894,20 @@ async function runChat(item) {
 
   try {
     console.log(`[${new Date().toISOString()}] Pesan dari ${ctx.from?.username || ctx.from?.id}: ${prompt.slice(0, 80).replace(/\n/g, " ")}`);
-    const response = await generateChat(sessionId, fullPrompt, buildGenerateExtras(ctx), item.abort.signal);
-    primedSessions.add(sessionId);
+    const { text, raw, mode } = await callAgent({ sessionId, prompt, attachFiles, dirs, prefs: getPrefs(ctx), signal: item.abort.signal });
+    console.log(`[${new Date().toISOString()}] selesai via /${mode} dalam ${fmtDur(Math.round((Date.now() - startedAt) / 1000))}`);
 
-    let replyText = extractGenerateText(response);
+    let replyText = text;
     if (!replyText) {
-      console.log("[debug] generate tanpa teks, respons mentah:", JSON.stringify(response)?.slice(0, 600));
+      console.log(`[debug] (${mode}) tanpa teks, respons mentah:`, JSON.stringify(raw)?.slice(0, 800));
       replyText = await lastAssistantText(sessionId);
-    }
-    if (!replyText) {
-      // Turn penuh tool kadang tidak menghasilkan teks akhir -> minta ringkasan dari sesi yang sama.
-      try {
-        const r2 = await generateChat(
-          sessionId,
-          "Tanpa menjalankan tool apa pun, tulis ringkasan singkat apa yang baru saja kamu kerjakan dan hasil akhirnya. Sebutkan path absolut file hasil jika ada.",
-          {},
-          item.abort.signal
-        );
-        replyText = extractGenerateText(r2);
-      } catch (e) {
-        if (item.stopped) throw e;
-      }
     }
 
     const files = collectResultFiles(dirs, startedAt, replyText);
     if (replyText) await sendLongMessage(ctx, replyText);
     if (files.length) await sendResultFiles(ctx, files);
     if (!replyText && !files.length) {
-      await ctx.reply("⚠️ OpenCode selesai tetapi tidak mengembalikan teks maupun file. Detail ada di log bot. Coba ulangi atau /new.");
+      await ctx.reply("⚠️ OpenCode selesai tetapi tidak mengembalikan teks maupun file. Kemungkinan: tool menunggu izin (permission) di server, atau model tidak merespons. Detail ada di log bot (baris [debug]).");
     }
   } catch (err) {
     if (item.stopped) return;
