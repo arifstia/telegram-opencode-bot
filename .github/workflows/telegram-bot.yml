@@ -35,6 +35,26 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Validasi secrets Telegram
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          OPENCODE_PASSWORD: ${{ secrets.OPENCODE_SERVER_PASSWORD }}
+        run: |
+          missing=0
+          if [[ -z "$TELEGRAM_BOT_TOKEN" ]]; then
+            echo "::error::Secret TELEGRAM_BOT_TOKEN belum diatur di repository Actions secrets."
+            missing=1
+          fi
+          if [[ -z "$OPENCODE_PASSWORD" ]]; then
+            echo "::error::Secret OPENCODE_SERVER_PASSWORD belum diatur di repository Actions secrets."
+            missing=1
+          fi
+          if [[ "$missing" -ne 0 ]]; then
+            echo "Tambah secret yang belum ada di Settings > Secrets and variables > Actions > Repository secrets."
+            exit 1
+          fi
+          echo "Secrets wajib tersedia."
+
       - uses: actions/setup-node@v4
         with:
           node-version: 22
