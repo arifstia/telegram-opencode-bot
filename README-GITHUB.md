@@ -11,7 +11,7 @@ port terbuka, atau VPS.
 | Durasi | Maks **360 menit (6 jam)** per run, lalu mati. Trigger manual lagi untuk lanjut. |
 | Biaya | Repo **publik** = gratis (runner standar). Repo privat memakai kuota menit (free ±2000 menit/bulan ≈ 5 run) |
 | Lokasi code | Project di repo harus **sama folder** dengan workflow ini (`.github/workflows/telegram-bot.yml` di root repo) |
-| Model default | `9router` Anda menunjuk `127.0.0.1:20128` (lokal) → **tidak ada** di GitHub. Workflow memakai BazaarLink sebagai satu-satunya provider (model utama `bazaarlink/nvidia/nemotron-3.5-lightning-free:free`) |
+| Model default | `9router` Anda menunjuk `127.0.0.1:20128` (lokal) → **tidak ada** di GitHub. Workflow memakai NVIDIA NIM langsung sebagai satu-satunya provider (model utama `nvidia/nemotron-3.5-lightning-30b-a3b`) |
 | Satu instance | Workflow pakai `concurrency` cancel-in-progress: run baru membatalkan run lama (cegah konflik 409) |
 | 24/7 sejati | Tidak bisa di Actions. Untuk selalu online: jalankan lokal (PC/HP Termux) atau VPS |
 
@@ -34,35 +34,34 @@ git push -u origin main
 |--------|-----|
 | `TELEGRAM_BOT_TOKEN` | Token bot dari @BotFather (wajib) |
 | `OPENCODE_SERVER_PASSWORD` | Bebas, contoh `PASSWORD_SERVER_ANDA` (wajib) |
-| `BAZAARLINK_API_KEY` | API key BazaarLink `sk-bl-...` (wajib — satu-satunya provider AI di workflow) |
+| `NVIDIA_API_KEY` | API key NVIDIA `nvapi-...` dari build.nvidia.com (wajib — satu-satunya provider AI di workflow) |
 | `ALLOWED_USER_IDS` | ID Telegram Anda, pisah koma (opsional, sangat disarankan) |
 
 ### 3. Jalankan
 Tab **Actions** → workflow **Telegram OpenCode Bot** → **Run workflow** (tanpa input).
 
-Model utama bot adalah `bazaarlink/nvidia/nemotron-3.5-lightning-free:free`. Model gratis BazaarLink lain yang tersedia di menu 🤖 Model bot:
-`deepseek/deepseek-flash-free:free`, `qwen/qwen3.7-flash:free`, `nvidia/nemotron-3.5-lightning-free:free`, `stealth/glyph-cluster:free`, `reflection/beam-contributor:free`, `deepseek/deepseek-v4-flash-0731free:free`, `auto:free` — bisa diganti dari Telegram.
+Model utama bot adalah `nvidia/nemotron-3.5-lightning-30b-a3b` (NVIDIA NIM langsung). Daftar model di menu 🤖 Model bot mengikuti isi config di workflow.
 
 > **ccode tidak bisa dipakai gratis dari tool lain.** Error resminya:
 > *"Free usage works in the CCode app only. To use the API from other tools you need a paid plan."*
-> Itu penguncian di server mereka — tidak ada workaround yang sah. Pakai BazaarLink (model utama workflow ini), atau langganan plan API ccode.
+> Itu penguncian di server mereka — tidak ada workaround yang sah. Pakai NVIDIA NIM langsung (model utama workflow ini), atau langganan plan API ccode.
 
 Di Telegram kirim `/start` ke bot — selesai, bot hidup sampai run berakhir
 (atau sampai Anda cancel dari tab Actions).
 
 ## Ganti model utama
-Provider satu-satunya di workflow adalah BazaarLink. Untuk mengganti model
+Provider satu-satunya di workflow adalah NVIDIA NIM. Untuk mengganti model
 utama, edit `cfg["model"]` di step *Buat config OpenCode* pada
-`.github/workflows/telegram-bot.yml` (mis. `bazaarlink/auto:free` →
-`bazaarlink/qwen/qwen3.7-flash:free`), lalu commit & push.
+`.github/workflows/telegram-bot.yml` (mis. `nvidia/nemotron-3.5-lightning-30b-a3b` →
+model NVIDIA lain di katalog), lalu commit & push.
 Catatan: model default lokal Anda `9router` (`127.0.0.1:20128`) hanya bisa
 dipakai saat bot jalan di mesin yang sama, bukan di GitHub Actions.
 
 ## Troubleshooting
 | Gejala | Penyebab |
 |--------|----------|
-| Run langsung gagal di langkah config | Secret `BAZAARLINK_API_KEY` kosong/salah |
-| Bot balas error model | Model yang dipilih tidak ada di katalog BazaarLink |
+| Run langsung gagal di langkah config | Secret `NVIDIA_API_KEY` kosong/salah |
+| Bot balas error model | Model yang dipilih tidak ada di katalog NVIDIA |
 | Bot balas "Free usage works in the CCode app only" | Anda memakai ccode free dari tool lain — server ccode menolak. Ganti provider (lihat tabel preset) atau ambil plan API berbayar |
 | Run berhenti sendiri ±6 jam | Batas GitHub. Trigger ulang. |
 | Konflik 409 di Telegram | Ada bot instance lain (lokal/HP) dengan token sama yang sedang jalan — matikan salah satu |

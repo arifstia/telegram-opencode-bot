@@ -21,7 +21,7 @@ jobs:
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       OPENCODE_PASSWORD: ${{ secrets.OPENCODE_SERVER_PASSWORD }}
       OPENCODE_BASE_URL: http://localhost:4097
-      BAZAARLINK_API_KEY: ${{ secrets.BAZAARLINK_API_KEY }}
+      NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
       ALLOWED_USER_IDS: ${{ secrets.ALLOWED_USER_IDS }}
       GENERATE_TIMEOUT_MS: "300000"
     steps:
@@ -44,43 +44,37 @@ jobs:
           echo "$HOME/.opencode/bin" >> "$GITHUB_PATH"
           opencode --version
 
-      - name: Buat config OpenCode (provider BazaarLink saja)
+      - name: Buat config OpenCode (provider NVIDIA saja)
         run: |
           mkdir -p ~/.config/opencode
           python3 - <<'PY'
           import json, os
           cfg = {
-            "model": "bazaarlink/nvidia/nemotron-3.5-lightning-free:free",
+            "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
             "provider": {
-              "bazaarlink": {
+              "nvidia": {
                   "npm": "@ai-sdk/openai-compatible",
-                  "name": "BazaarLink (direct)",
+                  "name": "NVIDIA NIM (direct)",
                   "options": {
-                      "baseURL": "https://api.bazaarlink.ai/v1",
-                      "apiKey": os.environ.get("BAZAARLINK_API_KEY", ""),
+                      "baseURL": "https://integrate.api.nvidia.com/v1",
+                      "apiKey": os.environ.get("NVIDIA_API_KEY", ""),
                   },
                   "models": {
-                      "deepseek/deepseek-flash-free:free": {"name": "DeepSeek Flash Free (free)", "modalities": {"input": ["text"], "output": ["text"]}},
-                      "qwen/qwen3.7-flash:free": {"name": "Qwen3.7 Flash (free)", "modalities": {"input": ["text", "image", "video"], "output": ["text"]}},
-                      "nvidia/nemotron-3.5-lightning-free:free": {"name": "Nemotron 3.5 Lightning Free (free)", "modalities": {"input": ["text"], "output": ["text"]}},
-                      "stealth/glyph-cluster:free": {"name": "Glyph Cluster (free)", "modalities": {"input": ["text"], "output": ["text"]}},
-                      "reflection/beam-contributor:free": {"name": "Beam Contributor (free)", "modalities": {"input": ["text"], "output": ["text"]}},
-                      "deepseek/deepseek-v4-flash-0731free:free": {"name": "DeepSeek V4 Flash 0731 (Free)", "modalities": {"input": ["text"], "output": ["text"]}},
-                      "auto:free": {"name": "Auto Router (free)", "modalities": {"input": ["text"], "output": ["text"]}},
+                      "nvidia/nemotron-3.5-lightning-30b-a3b": {"name": "Nemotron 3.5 Lightning 30B A3B", "modalities": {"input": ["text"], "output": ["text"]}},
                   },
               }
             },
           }
           with open(os.path.expanduser("~/.config/opencode/opencode.json"), "w") as f:
               json.dump(cfg, f, indent=2)
-          print("config written, model =", cfg["model"], "| bazaarlink_models =", len(cfg["provider"]["bazaarlink"]["models"]))
+          print("config written, model =", cfg["model"], "| providers =", list(cfg["provider"].keys()))
           PY
 
       - name: Cek secrets wajib
         run: |
           missing=""
           if [ -z "$TELEGRAM_BOT_TOKEN" ]; then missing="$missing TELEGRAM_BOT_TOKEN"; fi
-          if [ -z "$BAZAARLINK_API_KEY" ]; then missing="$missing BAZAARLINK_API_KEY"; fi
+          if [ -z "$NVIDIA_API_KEY" ]; then missing="$missing NVIDIA_API_KEY"; fi
           if [ -n "$missing" ]; then
             echo "::error::Secret berikut belum di-set:$missing — tambahkan di Settings → Secrets and variables → Actions (nama harus persis sama).Abort run."
             exit 1

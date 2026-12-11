@@ -860,7 +860,7 @@ async function callAgent({ sessionId, prompt, attachFiles, dirs, prefs, signal }
   // Jalur /generate TIDAK dipakai di sini karena untuk turn berbasis tool
   // ia selesai dengan text kosong.
   // Jalur utama: generate TEKS-LANGSUNG (tanpa primer tool).
-  // Di provider gateway (100milionseek/BazaarLink), jalur agent berbasis tool
+  // Di provider gateway eksternal, jalur agent berbasis tool
   // sering selesai dengan text kosong; jawaban teks langsung terbukti andal.
   if (apiMode === "auto") {
     try {
