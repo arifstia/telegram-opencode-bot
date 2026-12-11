@@ -850,11 +850,37 @@ async function getMessages(sessionId) {
 const MIME_BY_EXT = { ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp", ".gif": "image/gif", ".pdf": "application/pdf" };
 const guessMime = (name) => MIME_BY_EXT[path.extname(name || "").toLowerCase()] || "application/octet-stream";
 
-// Mode API: "auto" (coba /session/:id/message, kalau tidak ada pakai /generate), "message", atau "generate".
+// Mode API: "auto" (v2 prompt+wait, lalu /session/:id/message, lalu /generate), "prompt", "message", atau "generate".
 let apiMode = (process.env.OPENCODE_API_MODE || "auto").toLowerCase();
 
 // POST /session/:id/message menjalankan agent penuh (tool, edit file, bash) dan menunggu sampai selesai.
 async function callAgent({ sessionId, prompt, attachFiles, dirs, prefs, signal }) {
+  // V2 (server 2.x): POST /api/session/:id/prompt hanya admitting pesan,
+  // lalu /wait sampai agent loop idle; jawaban diambil dari context sesi.
+  // Jalur /generate TIDAK dipakai di sini karena untuk turn berbasis tool
+  // ia selesai dengan text kosong.
+  if (apiMode === "auto" || apiMode === "prompt") {
+    try {
+      if (prefs?.model && typeof switchSessionModel === "function") {
+        try { await switchSessionModel(sessionId, prefs.model); } catch { /* abaikan */ }
+      }
+      if (prefs?.agent && typeof switchSessionAgent === "function") {
+        try { await switchSessionAgent(sessionId, prefs.agent); } catch { /* abaikan */ }
+      }
+      const body = { text: buildPrimer(dirs) + prompt };
+      const promptFiles = (attachFiles || []).map((f) => ({ uri: pathToFileURL(f.path).href, name: f.name }));
+      if (promptFiles.length) body.files = promptFiles;
+      await ocPost(`/api/session/${sessionId}/prompt`, body, 120000, signal);
+      await ocPost(`/api/session/${sessionId}/wait`, {}, GENERATE_TIMEOUT_MS, signal);
+      apiMode = "prompt";
+      const text = await lastAssistantText(sessionId);
+      return { text: text.trim(), raw: { via: "prompt+wait" }, mode: "prompt" };
+    } catch (e) {
+      if (apiMode === "prompt" || !/^(404|405)\b|bukan JSON|HTML/.test(String(e.message))) throw e;
+      console.warn("⚠️ /api/session/:id/prompt tidak tersedia, mencoba jalur lain:", String(e.message).slice(0, 120));
+    }
+  }
+
   if (apiMode !== "generate") {
     try {
       const parts = [{ type: "text", text: prompt }];
