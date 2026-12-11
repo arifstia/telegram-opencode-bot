@@ -23,6 +23,7 @@ jobs:
       OPENCODE_BASE_URL: http://localhost:4097
       BAZAARLINK_API_KEY: ${{ secrets.BAZAARLINK_API_KEY }}
       ALLOWED_USER_IDS: ${{ secrets.ALLOWED_USER_IDS }}
+      GENERATE_TIMEOUT_MS: "300000"
     steps:
       - uses: actions/checkout@v4
 
@@ -49,7 +50,7 @@ jobs:
           python3 - <<'PY'
           import json, os
           cfg = {
-            "model": "bazaarlink/auto:free",
+            "model": "bazaarlink/deepseek/deepseek-flash-free:free",
             "provider": {
               "bazaarlink": {
                   "npm": "@ai-sdk/openai-compatible",
