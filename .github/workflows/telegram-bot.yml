@@ -60,7 +60,7 @@ jobs:
                       "apiKey": os.environ.get("NVIDIA_API_KEY", ""),
                   },
                   "models": {
-                      "nvidia/nemotron-3.5-lightning-30b-a3b": {"name": "Nemotron 3.5 Lightning 30B A3B", "modalities": {"input": ["text"], "output": ["text"]}},
+                      "nvidia/nemotron-3.5-lightning-30b-a3b": {"name": "nvidia/nemotron-3.5-lightning-30b-a3b", "modalities": {"input": ["text"], "output": ["text"]}},
                   },
               }
             },
