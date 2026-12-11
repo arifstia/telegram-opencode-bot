@@ -99,9 +99,6 @@ jobs:
                       "apiKey": bazaarlink_key,
                   },
                   "models": {
-                      "nemotron-3.5-lightning-free": {"name": "Nemotron 3.5 Lightning Free", "modalities": {"input": ["text"], "output": ["text"]}},
-                      "glyph-cluster": {"name": "Glyph Cluster", "modalities": {"input": ["text"], "output": ["text"]}},
-                      "beam-contributor": {"name": "Beam Contributor", "modalities": {"input": ["text"], "output": ["text"]}},
                       "deepseek/deepseek-flash-free:free": {"name": "DeepSeek Flash Free (free)", "modalities": {"input": ["text"], "output": ["text"]}},
                       "qwen/qwen3.7-flash:free": {"name": "Qwen3.7 Flash (free)", "modalities": {"input": ["text", "image", "video"], "output": ["text"]}},
                       "nvidia/nemotron-3.5-lightning-free:free": {"name": "Nemotron 3.5 Lightning Free (free)", "modalities": {"input": ["text"], "output": ["text"]}},
