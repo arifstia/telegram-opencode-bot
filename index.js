@@ -859,6 +859,26 @@ async function callAgent({ sessionId, prompt, attachFiles, dirs, prefs, signal }
   // lalu /wait sampai agent loop idle; jawaban diambil dari context sesi.
   // Jalur /generate TIDAK dipakai di sini karena untuk turn berbasis tool
   // ia selesai dengan text kosong.
+  // Jalur utama: generate TEKS-LANGSUNG (tanpa primer tool).
+  // Di provider gateway (100milionseek/BazaarLink), jalur agent berbasis tool
+  // sering selesai dengan text kosong; jawaban teks langsung terbukti andal.
+  if (apiMode === "auto") {
+    try {
+      const rawGen = await generateChat(
+        sessionId,
+        prompt + "\n\n[Instruksi bot: jawab langsung dengan teks/kode lengkap di balasanmu. Jangan memanggil tool apa pun.]",
+        {},
+        signal
+      );
+      const genText = extractGenerateText(rawGen);
+      if (genText) return { text: genText, raw: rawGen, mode: "generate" };
+      console.warn("⚠️ generate teks-langsung kosong, mencoba prompt+wait");
+    } catch (e) {
+      if (e?.name === "TimeoutError" || e?.name === "AbortError") throw e;
+      console.warn("⚠️ generate teks-langsung gagal, mencoba prompt+wait:", String(e.message).slice(0, 120));
+    }
+  }
+
   if (apiMode === "auto" || apiMode === "prompt") {
     try {
       if (prefs?.model && typeof switchSessionModel === "function") {
