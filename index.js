@@ -967,6 +967,28 @@ async function runChat(item) {
 
   try {
     console.log(`[${new Date().toISOString()}] Pesan dari ${ctx.from?.username || ctx.from?.id}: ${prompt.slice(0, 80).replace(/\n/g, " ")}`);
+
+    // Permintaan gambar: model utama teks-saja tidak bisa menggambar dan tidak
+    // ada tool gambar di runner, jadi ambil dari layanan gambar gratis
+    // Pollinations (tanpa API key), lalu kirim sebagai foto.
+    if (!attachFiles.length && /(gambar|lukis|ilustrasi|draw|picture)/i.test(prompt) && /(buat|buatkan|generate|create|draw|tolong)/i.test(prompt)) {
+      try {
+        const cleaned = prompt.replace(/^(tolong\s+)?(buatkan|buatlah|buat|generate|create|draw|gambar|lukis)\s*/i, "").trim() || prompt;
+        const imgUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(cleaned + ", high quality, detailed")}?width=1024&height=1024&seed=${Date.now() % 100000}&nologo=true`;
+        const imgRes = await fetch(imgUrl, { signal: AbortSignal.timeout(120000) });
+        if (imgRes.ok) {
+          const buf = Buffer.from(await imgRes.arrayBuffer());
+          if (buf.length > 1000) {
+            await ctx.replyWithPhoto({ source: buf }, { caption: `🎨 ${prompt.slice(0, 200)}` });
+            return;
+          }
+        }
+        console.warn(`[debug] gambar: HTTP ${imgRes.status} dari Pollinations, lanjut ke agent`);
+      } catch (imgErr) {
+        console.warn("[debug] gambar gagal, lanjut ke agent:", String(imgErr?.message || imgErr).slice(0, 150));
+      }
+    }
+
     const { text, raw, mode } = await callAgent({ sessionId, prompt, attachFiles, dirs, prefs: getPrefs(ctx), signal: item.abort.signal });
     console.log(`[${new Date().toISOString()}] selesai via /${mode} dalam ${fmtDur(Math.round((Date.now() - startedAt) / 1000))}`);
 
