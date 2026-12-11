@@ -1354,9 +1354,17 @@ async function renderPicker(ctx, kind, page = 0) {
 // ========== COMMANDS ==========
 bot.start(async (ctx) => {
   await ctx.replyWithHTML(
-    `<b>🤖 OpenCode Bot</b>\n\n` +
-      `Selamat datang! Saya menghubungkan Anda ke OpenCode server.\n\n` +
-      `Gunakan menu di bawah atau ketik perintah:`,
+    `<b>🤖 WELCOME TO OPENCODE BOT</b>\n\n` +
+      `Halo! Selamat datang.\n\n` +
+      `Saya adalah asisten pribadi yang menghubungkan Anda langsung ke <b>OpenCode Server</b>.\n\n` +
+      `Melalui bot ini, Anda dapat mengelola sesi coding, berinteraksi dengan AI, menjalankan perintah, dan memantau proses pengembangan proyek dengan mudah langsung dari Telegram.\n\n` +
+      `<b>APA YANG BISA ANDA LAKUKAN?</b>\n\n` +
+      `• Mengirim instruksi coding ke AI.\n` +
+      `• Mengelola dan melanjutkan sesi.\n` +
+      `• Memantau proses eksekusi.\n` +
+      `• Mengontrol OpenCode melalui Telegram.\n\n` +
+      `⚡ <b>Your Code. Your AI. Your Control.</b>\n\n` +
+      `<i>Powered by OpenCode • Crafted by Bian</i>`,
     mainKeyboard
   );
 });
