@@ -8,6 +8,7 @@ import ffmpeg from "fluent-ffmpeg";
 import ffmpegInstaller from "@ffmpeg-installer/ffmpeg";
 import fs from "fs";
 import path from "path";
+import os from "os";
 import { fileURLToPath } from "url";
 
 config();
@@ -53,6 +54,47 @@ bot.use(async (ctx, next) => {
 const TEMP_DIR = path.join(__dirname, "temp");
 if (!fs.existsSync(TEMP_DIR)) fs.mkdirSync(TEMP_DIR, { recursive: true });
 
+// ----- Konfigurasi tambahan -----
+const CLEAR_SWEEP_RANGE = Number(process.env.CLEAR_SWEEP_RANGE) || 1000; // berapa ID pesan ke belakang yang disapu saat "Bersihkan Layar"
+const GENERATE_TIMEOUT_MS = Number(process.env.GENERATE_TIMEOUT_MS) || 15 * 60 * 1000;
+const MAX_UPLOAD_BYTES = 50 * 1024 * 1024; // batas upload bot Telegram
+const MAX_PHOTO_BYTES = 10 * 1024 * 1024; // batas sendPhoto
+const MAX_FILES_PER_TURN = 12;
+// Folder tambahan yang boleh dikirim bot (pisahkan koma), selain folder proyek sesi, outbox, dan folder temp sistem.
+const SEND_ROOTS_EXTRA = (process.env.SEND_ROOTS || "").split(",").map((s) => s.trim()).filter(Boolean);
+
+// ----- Pencatat ID pesan (dipakai fitur "Hapus Chat") -----
+const chatMsgs = new Map(); // chatId -> [message_id]
+function trackMsg(chatId, id) {
+  if (!chatId || !id) return;
+  let arr = chatMsgs.get(chatId);
+  if (!arr) chatMsgs.set(chatId, (arr = []));
+  arr.push(id);
+  if (arr.length > 3000) arr.splice(0, arr.length - 3000);
+}
+
+// Catat pesan masuk & keluar. ctx.telegram dibuat baru per update oleh Telegraf,
+// jadi callApi di-patch per update di sini.
+bot.use(async (ctx, next) => {
+  const chatId = ctx.chat?.id;
+  if (chatId) {
+    if (ctx.message?.message_id) trackMsg(chatId, ctx.message.message_id);
+    const orig = ctx.telegram.callApi.bind(ctx.telegram);
+    ctx.telegram.callApi = async (method, payload, ...rest) => {
+      const res = await orig(method, payload, ...rest);
+      try {
+        if (/^send/.test(method)) {
+          for (const m of Array.isArray(res) ? res : [res]) {
+            if (m?.message_id) trackMsg(payload?.chat_id ?? chatId, m.message_id);
+          }
+        }
+      } catch { /* abaikan */ }
+      return res;
+    };
+  }
+  return next();
+});
+
 // State per user / per chat (in-memory)
 const stickerState = new Map();
 const activeSessions = new Map(); // chatId -> opencode session id
@@ -80,7 +122,17 @@ async function ocGet(p) {
   return parseJsonResponse(res);
 }
 
-async function ocPost(p, body, timeoutMs = REQUEST_TIMEOUT_MS) {
+function anySignal(signals) {
+  if (typeof AbortSignal.any === "function") return AbortSignal.any(signals);
+  const c = new AbortController();
+  for (const s of signals) {
+    if (s.aborted) { c.abort(s.reason); break; }
+    s.addEventListener("abort", () => c.abort(s.reason), { once: true });
+  }
+  return c.signal;
+}
+
+async function ocPost(p, body, timeoutMs = REQUEST_TIMEOUT_MS, extSignal = null) {
   const res = await fetch(`${OPENCODE_BASE_URL}${p}`, {
     method: "POST",
     headers: {
@@ -88,7 +140,7 @@ async function ocPost(p, body, timeoutMs = REQUEST_TIMEOUT_MS) {
       "Content-Type": "application/json",
     },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(timeoutMs),
+    signal: extSignal ? anySignal([AbortSignal.timeout(timeoutMs), extSignal]) : AbortSignal.timeout(timeoutMs),
   });
   if (!res.ok) throw new Error(`${res.status}: ${await res.text()}`);
   if (res.status === 204) return {};
@@ -125,10 +177,10 @@ async function getSessionContext(sessionId) {
   const res = await ocGet(`/api/session/${sessionId}/context`);
   return res.data ?? res;
 }
-async function generateChat(sessionId, prompt, extra = {}) {
+async function generateChat(sessionId, prompt, extra = {}, signal = null) {
   // Satu turn agent penuh, bisa menit-an. Beri 10 menit.
   // `extra` berisi pilihan dari menu (model/agent/temperature/maxTokens), hanya dikirim kalau diset.
-  const res = await ocPost(`/api/session/${sessionId}/generate`, { prompt, ...extra }, 600000);
+  const res = await ocPost(`/api/session/${sessionId}/generate`, { prompt, ...extra }, GENERATE_TIMEOUT_MS, signal);
   return res.data ?? res; // { text, tokens, cost }
 }
 async function getModels(directory) {
@@ -292,8 +344,8 @@ const mainKeyboard = Markup.keyboard([
   ["🆕 Sesi Baru", "📋 Daftar Sesi"],
   ["🤖 Model", "🎭 Agent"],
   ["📜 Riwayat", "🎨 Stiker"],
-  ["🗑 Hapus Chat", "⚙️ Pengaturan"],
-  ["❓ Bantuan"],
+  ["🗑 Hapus Chat", "⏹ Stop"],
+  ["⚙️ Pengaturan", "❓ Bantuan"],
 ]).resize();
 
 const sessionKeyboard = Markup.inlineKeyboard([
@@ -344,17 +396,70 @@ function escapeHtml(s) {
   return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
-async function sendLongMessage(ctx, text, options = {}) {
+// Konversi Markdown ala AI -> HTML Telegram (jauh lebih tahan banting daripada parse_mode "Markdown").
+function mdToHtml(src) {
+  const stash = [];
+  const hold = (html) => `\u0000${stash.push(html) - 1}\u0000`;
+  let s = String(src).replace(/\u0000/g, "");
+  s = s.replace(/```([\w+#.-]*)[ \t]*\n?([\s\S]*?)```/g, (_, lang, code) =>
+    hold(`<pre><code${lang ? ` class="language-${escapeHtml(lang)}"` : ""}>${escapeHtml(code.replace(/\n$/, ""))}</code></pre>`)
+  );
+  s = s.replace(/`([^`\n]+)`/g, (_, c) => hold(`<code>${escapeHtml(c)}</code>`));
+  s = escapeHtml(s);
+  s = s.replace(/^(\s*)[-*]\s+/gm, "$1• ");
+  s = s.replace(/^#{1,6}\s+(.+)$/gm, "<b>$1</b>");
+  s = s.replace(/\*\*(.+?)\*\*/g, "<b>$1</b>");
+  s = s.replace(/__(.+?)__/g, "<b>$1</b>");
+  s = s.replace(/~~(.+?)~~/g, "<s>$1</s>");
+  s = s.replace(/(^|[^\w*])\*(?!\s)([^*\n]+?)(?<!\s)\*(?![\w*])/g, "$1<i>$2</i>");
+  s = s.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, t, u) => `<a href="${u.replace(/"/g, "&quot;")}">${t}</a>`);
+  s = s.replace(/\u0000(\d+)\u0000/g, (_, i) => stash[Number(i)]);
+  return s;
+}
+
+// Pecah teks panjang di batas baris, dan jaga blok ``` tetap utuh di tiap potongan.
+function splitMarkdown(text, max = 3500) {
+  const lines = String(text)
+    .split("\n")
+    .flatMap((l) => (l.length > max ? l.match(new RegExp(`.{1,${max}}`, "gs")) : [l]));
   const chunks = [];
-  for (let i = 0; i < text.length; i += 4000) chunks.push(text.slice(i, i + 4000));
-  for (const chunk of chunks) {
-    try {
-      await ctx.reply(chunk, { parse_mode: "Markdown", ...options });
-    } catch {
-      // Jawaban AI sering merusak Markdown Telegram (400 can't parse entities).
-      await ctx.reply(chunk, options);
+  let cur = [];
+  let len = 0;
+  let inFence = false;
+  let fenceLang = "";
+  const flush = () => {
+    if (!cur.length) return;
+    chunks.push(cur.join("\n") + (inFence ? "\n```" : ""));
+    cur = inFence ? ["```" + fenceLang] : [];
+    len = cur.join("\n").length;
+  };
+  for (const line of lines) {
+    if (len + line.length + 1 > max && cur.length) flush();
+    cur.push(line);
+    len += line.length + 1;
+    const m = line.match(/^\s*```(\S*)/);
+    if (m) {
+      inFence = !inFence;
+      fenceLang = inFence ? m[1] : "";
     }
   }
+  if (cur.some((l) => l.trim())) chunks.push(cur.join("\n"));
+  return chunks.filter((c) => c.trim());
+}
+
+async function sendLongMessage(ctx, text, options = {}) {
+  for (const chunk of splitMarkdown(String(text).trim())) {
+    try {
+      await ctx.reply(mdToHtml(chunk), { parse_mode: "HTML", link_preview_options: { is_disabled: true }, ...options });
+    } catch {
+      // HTML gagal di-parse -> kirim polos.
+      await ctx.reply(chunk.slice(0, 4096), options).catch((e) => console.error("sendLongMessage:", e.message));
+    }
+  }
+}
+
+function msgRole(m) {
+  return m?.role ?? m?.info?.role ?? m?.type;
 }
 
 function extractText(m) {
@@ -407,56 +512,380 @@ async function ensureSession(ctx) {
   }
 }
 
-// Kirim prompt ke OpenCode TANPA memblokir handler Telegraf
-// (polling Telegraf sekuensial -> kalau di-await, bot diam total selama generate).
-async function runChat(ctx, sessionId, prompt) {
-  const chatId = ctx.chat.id;
-  if (busyChats.has(chatId)) {
-    return ctx.reply("⏳ Pesan sebelumnya masih diproses, tunggu sebentar ya.");
-  }
-  busyChats.add(chatId);
+// ========== ANTRIAN CHAT, LAMPIRAN & PENGIRIMAN FILE ==========
+const chatQueues = new Map(); // chatId -> { running, items, current }
+const primedSessions = new Set(); // sesi yang sudah diberi petunjuk "aturan bot Telegram"
+const workDirsCache = new Map(); // sessionId -> { sessionDir, inbox, outbox }
 
-  // Telegram hanya menampilkan "mengetik" ±5 detik, jadi refresh berkala.
+const fmtSize = (n) => (n > 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB");
+const fmtDur = (sec) => (sec >= 60 ? `${Math.floor(sec / 60)}m ${sec % 60}s` : `${sec}s`);
+const safeName = (name) => String(name || "file").replace(/[^\w.\-]+/g, "_").slice(-80);
+
+function getQueue(chatId) {
+  if (!chatQueues.has(chatId)) chatQueues.set(chatId, { running: false, items: [], current: null });
+  return chatQueues.get(chatId);
+}
+
+// Folder kerja per sesi. Ditaruh DI DALAM folder proyek sesi supaya agent OpenCode
+// tidak kena prompt izin "akses di luar direktori proyek".
+async function getWorkDirs(sessionId) {
+  if (workDirsCache.has(sessionId)) return workDirsCache.get(sessionId);
+  let sessionDir = null;
+  try {
+    const d = (await getSession(sessionId)).location?.directory;
+    if (d && fs.existsSync(d)) sessionDir = d;
+  } catch { /* pakai fallback */ }
+
+  const make = (root) => {
+    const inbox = path.join(root, "inbox");
+    const outbox = path.join(root, "outbox");
+    fs.mkdirSync(inbox, { recursive: true });
+    fs.mkdirSync(outbox, { recursive: true });
+    return { sessionDir, inbox, outbox };
+  };
+  let dirs;
+  try {
+    dirs = make(sessionDir ? path.join(sessionDir, ".telegram-bot") : path.join(TEMP_DIR, "io", safeName(sessionId)));
+  } catch {
+    dirs = make(path.join(TEMP_DIR, "io", safeName(sessionId)));
+  }
+  workDirsCache.set(sessionId, dirs);
+  return dirs;
+}
+
+function buildPrimer(dirs) {
+  return (
+    `[Info sistem dari bot Telegram — bukan bagian dari permintaan]\n` +
+    `Kamu dikendalikan lewat bot Telegram. Aturan:\n` +
+    `1. Selalu akhiri dengan jawaban/ringkasan TEKS yang jelas, meski sudah memakai tool. Balas dalam bahasa yang sama dengan pengguna.\n` +
+    `2. Simpan file hasil kerja (gambar, script, dokumen, video, audio) di folder: ${dirs.outbox}\n` +
+    `   File baru/berubah di folder itu dan di folder proyek akan OTOMATIS dikirim ke Telegram pengguna. ` +
+    `Untuk mengirim file yang sudah ada, salin (cp) ke folder tersebut. Sebutkan path absolut file di jawabanmu.\n` +
+    `3. Lampiran dari pengguna (foto/dokumen/video) disimpan di: ${dirs.inbox}. Path-nya disebut di pesan. ` +
+    `Untuk gambar, buka/baca file tersebut agar kamu bisa melihat isinya.\n` +
+    `4. Jika diminta membuat gambar, pakai tool/MCP pembuat gambar bila ada; kalau tidak, buat lewat kode ` +
+    `(mis. Python PIL/matplotlib, atau SVG lalu konversi ke PNG) dan simpan sebagai file.\n\n` +
+    `Permintaan pengguna:\n`
+  );
+}
+
+// ----- Deteksi file hasil -----
+const IMAGE_EXT = new Set([".jpg", ".jpeg", ".png", ".webp", ".bmp"]);
+const MEDIA_EXT = new Set([...IMAGE_EXT, ".gif", ".mp4", ".mov", ".webm", ".mkv", ".avi", ".mp3", ".m4a", ".ogg", ".opus", ".wav", ".flac"]);
+const BINARY_DOC_EXT = new Set([".pdf", ".zip", ".tar", ".gz", ".7z", ".rar", ".xlsx", ".xls", ".docx", ".doc", ".pptx", ".ppt", ".svg", ".csv"]);
+const TEXT_EXT = new Set([".py", ".js", ".mjs", ".ts", ".jsx", ".tsx", ".sh", ".bat", ".html", ".htm", ".css", ".json", ".yaml", ".yml", ".toml", ".md", ".txt", ".sql", ".srt", ".vtt", ".xml", ".ini"]);
+const SKIP_DIRS = new Set(["node_modules", "__pycache__", "venv", "env", "dist", "build", "site-packages"]);
+const SENSITIVE_RE = /(^|\/)(\.env[^/]*|id_rsa[^/]*|id_ed25519[^/]*|[^/]*\.pem|[^/]*\.key|\.npmrc|\.netrc|[^/]*cookies?[^/]*\.txt|credentials[^/]*|\.git-credentials)$|(^|\/)\.(ssh|aws|gnupg)(\/|$)/i;
+const PATH_RE = /(?<![\w:./])(\/(?:[\w.@+\-~]+\/)+[\w.@+\-~]+\.[A-Za-z0-9]{1,5})\b/g;
+
+// File "layak kirim": media/dokumen biner yang baru dibuat ATAU diubah; file teks/kode hanya yang BARU dibuat
+// (supaya mengedit proyek tidak membanjiri chat dengan source code). Isi outbox selalu dikirim.
+function fileQualifies(full, st, since, inOutbox) {
+  if (st.size === 0 || SENSITIVE_RE.test(full)) return false;
+  const touched = st.mtimeMs >= since;
+  if (inOutbox) return touched;
+  const ext = path.extname(full).toLowerCase();
+  const created = (st.birthtimeMs > 0 ? st.birthtimeMs : st.mtimeMs) >= since;
+  if (MEDIA_EXT.has(ext) || BINARY_DOC_EXT.has(ext)) return touched;
+  if (TEXT_EXT.has(ext)) return created;
+  return false;
+}
+
+function scanDir(root, since, { inOutbox = false, maxDepth = 4, maxVisited = 5000 } = {}) {
+  const out = [];
+  let visited = 0;
+  const walk = (dir, depth) => {
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      if (++visited > maxVisited) return;
+      const full = path.join(dir, e.name);
+      if (e.isDirectory()) {
+        if (!inOutbox && (e.name.startsWith(".") || SKIP_DIRS.has(e.name))) continue;
+        if (full === TEMP_DIR) continue;
+        if (depth < maxDepth) walk(full, depth + 1);
+      } else if (e.isFile()) {
+        let st;
+        try { st = fs.statSync(full); } catch { continue; }
+        if (fileQualifies(full, st, since, inOutbox)) out.push({ path: full, size: st.size, mtime: st.mtimeMs });
+      }
+    }
+  };
+  walk(root, 0);
+  return out;
+}
+
+function isInside(child, parent) {
+  const rel = path.relative(parent, child);
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
+function allowedRoots(dirs) {
+  return [dirs?.outbox, dirs?.sessionDir, os.tmpdir(), ...SEND_ROOTS_EXTRA]
+    .filter(Boolean)
+    .map((r) => { try { return fs.realpathSync(r); } catch { return null; } })
+    .filter((r) => r && path.parse(r).root !== r); // jangan pernah izinkan "/"
+}
+
+// Kembalikan path nyata kalau boleh dikirim, kalau tidak null.
+function resolveAllowed(p, dirs) {
+  let real;
+  try { real = fs.realpathSync(p); } catch { return null; }
+  if (SENSITIVE_RE.test(real)) return null;
+  return allowedRoots(dirs).some((r) => isInside(real, r)) ? real : null;
+}
+
+function collectResultFiles(dirs, startedAt, replyText) {
+  const since = startedAt - 2000;
+  const found = new Map();
+  for (const f of scanDir(dirs.outbox, since, { inOutbox: true })) found.set(f.path, f);
+  if (dirs.sessionDir && path.parse(dirs.sessionDir).root !== dirs.sessionDir) {
+    for (const f of scanDir(dirs.sessionDir, since)) found.set(f.path, f);
+  }
+  // Path absolut yang disebut di jawaban (mis. /tmp/hasil.png)
+  for (const m of String(replyText || "").matchAll(PATH_RE)) {
+    const real = resolveAllowed(m[1], dirs);
+    if (!real || found.has(real) || real.startsWith(dirs.inbox)) continue;
+    try {
+      const st = fs.statSync(real);
+      if (st.isFile() && fileQualifies(real, st, since, false)) found.set(real, { path: real, size: st.size, mtime: st.mtimeMs });
+    } catch { /* abaikan */ }
+  }
+  return [...found.values()].sort((a, b) => a.mtime - b.mtime).slice(-MAX_FILES_PER_TURN);
+}
+
+async function sendResultFiles(ctx, files) {
+  for (const f of files) {
+    const name = path.basename(f.path);
+    const ext = path.extname(name).toLowerCase();
+    if (f.size > MAX_UPLOAD_BYTES) {
+      await ctx.reply(`⚠️ ${name} (${fmtSize(f.size)}) melebihi batas upload bot 50MB, tidak dikirim.\nLokasi: ${f.path}`).catch(() => {});
+      continue;
+    }
+    const input = () => ({ source: fs.createReadStream(f.path), filename: name });
+    const extra = { caption: `📎 ${name}`.slice(0, 1000) };
+    const asDoc = () => ctx.replyWithDocument(input(), extra);
+    try {
+      ctx.sendChatAction("upload_document").catch(() => {});
+      if (IMAGE_EXT.has(ext) && f.size <= MAX_PHOTO_BYTES) await ctx.replyWithPhoto(input(), extra).catch(asDoc);
+      else if (ext === ".gif") await ctx.replyWithAnimation(input(), extra).catch(asDoc);
+      else if (ext === ".mp4") await ctx.replyWithVideo(input(), extra).catch(asDoc);
+      else if (ext === ".mp3" || ext === ".m4a") await ctx.replyWithAudio(input(), extra).catch(asDoc);
+      else await asDoc();
+    } catch (err) {
+      await ctx.reply(`❌ Gagal mengirim ${name}: ${err.description || err.message}`).catch(() => {});
+    }
+  }
+}
+
+// Perintah /file <path>: kirim file manual dari folder proyek sesi / outbox / temp.
+bot.command("file", async (ctx) => {
+  const arg = ctx.message.text.replace(/^\/file(@\w+)?\s*/i, "").trim();
+  if (!arg) return ctx.reply("Pemakaian: /file /path/ke/file\n(path relatif dihitung dari folder proyek sesi aktif)");
+  const sessionId = getSessionId(ctx);
+  const dirs = sessionId ? await getWorkDirs(sessionId) : null;
+  const abs = path.resolve(dirs?.sessionDir || process.cwd(), arg);
+  const real = resolveAllowed(abs, dirs);
+  if (!real) return ctx.reply("❌ File tidak ditemukan atau lokasinya tidak diizinkan (hanya folder proyek sesi, outbox, dan temp; file rahasia seperti .env diblokir).");
+  try {
+    const st = fs.statSync(real);
+    if (!st.isFile()) return ctx.reply("❌ Itu bukan file.");
+    await sendResultFiles(ctx, [{ path: real, size: st.size, mtime: st.mtimeMs }]);
+  } catch (err) {
+    await ctx.reply("❌ " + err.message);
+  }
+});
+
+// ----- Lampiran dari Telegram -----
+async function downloadTelegramFile(ctx, fileId, destPath) {
+  const link = await ctx.telegram.getFileLink(fileId);
+  const res = await fetch(link.href, { signal: AbortSignal.timeout(120000) });
+  if (!res.ok) throw new Error(`Download gagal (${res.status})`);
+  fs.writeFileSync(destPath, Buffer.from(await res.arrayBuffer()));
+}
+
+async function flushAttachments(ctx, items, caption) {
+  const sessionId = await ensureSession(ctx);
+  if (!sessionId) return;
+  const dirs = await getWorkDirs(sessionId);
+  const saved = [];
+  let i = 0;
+  for (const it of items) {
+    if (it.size && it.size > 20 * 1024 * 1024) {
+      await ctx.reply(`❌ ${it.name} lebih dari 20MB (batas download bot Telegram), dilewati.`).catch(() => {});
+      continue;
+    }
+    const dest = path.join(dirs.inbox, `${Date.now()}_${i++}_${safeName(it.name)}`);
+    try {
+      await downloadTelegramFile(ctx, it.fileId, dest);
+      saved.push({ ...it, path: dest });
+    } catch (err) {
+      await ctx.reply(`❌ Gagal mengunduh ${it.name}: ${err.description || err.message}`).catch(() => {});
+    }
+  }
+  if (!saved.length) return;
+  const hasImage = saved.some((s) => s.kind === "gambar");
+  const lines = saved.map((s) => `- ${s.kind}: ${s.path}`).join("\n");
+  const ask = caption?.trim() || (hasImage ? "Lihat gambar terlampir dan jelaskan isinya." : "Periksa file terlampir.");
+  const prompt =
+    `${ask}\n\n[Lampiran dari Telegram — sudah disimpan di disk]\n${lines}\n` +
+    (hasImage
+      ? `Buka file gambar di atas dengan tool baca file untuk melihat isinya sebelum menjawab.`
+      : `Baca file di atas bila diperlukan (file audio/video hanya bisa diproses jika ada tool-nya).`);
+  await submitPrompt(ctx, prompt, sessionId);
+}
+
+// Album (beberapa foto sekaligus) digabung jadi satu prompt.
+const albums = new Map();
+function queueAttachment(ctx, item) {
+  const gid = ctx.message.media_group_id;
+  const caption = ctx.message.caption || "";
+  const done = (c, items, cap) => flushAttachments(c, items, cap).catch((e) => console.error("attachment error:", e));
+  if (!gid) return done(ctx, [item], caption);
+  const key = `${ctx.chat.id}:${gid}`;
+  let a = albums.get(key);
+  if (!a) albums.set(key, (a = { ctx, items: [], caption: "", timer: null }));
+  a.items.push(item);
+  if (caption) a.caption = caption;
+  clearTimeout(a.timer);
+  a.timer = setTimeout(() => {
+    albums.delete(key);
+    done(a.ctx, a.items, a.caption);
+  }, 1200);
+}
+
+// ----- Antrian & eksekusi -----
+async function submitPrompt(ctx, prompt, sessionId = null) {
+  sessionId = sessionId || (await ensureSession(ctx));
+  if (!sessionId) return;
+  const q = getQueue(ctx.chat.id);
+  q.items.push({ ctx, sessionId, prompt, stopped: false, abort: null });
+  if (q.running) {
+    await ctx.reply(`📥 Masuk antrian (#${q.items.length}). Ketik /stop untuk membatalkan.`).catch(() => {});
+    return;
+  }
+  processQueue(ctx.chat.id).catch((e) => console.error("queue error:", e));
+}
+
+async function processQueue(chatId) {
+  const q = getQueue(chatId);
+  if (q.running) return;
+  q.running = true;
+  try {
+    while (q.items.length) {
+      const item = q.items.shift();
+      q.current = item;
+      try {
+        await runChat(item);
+      } catch (e) {
+        console.error("runChat error:", e);
+      }
+      q.current = null;
+    }
+  } finally {
+    q.running = false;
+    q.current = null;
+  }
+}
+
+async function stopChat(chatId) {
+  const q = chatQueues.get(chatId);
+  if (!q) return { stopped: false, dropped: 0 };
+  const dropped = q.items.length;
+  q.items.length = 0;
+  let stopped = false;
+  if (q.current) {
+    stopped = true;
+    q.current.stopped = true;
+    q.current.abort?.abort(new DOMException("Dihentikan pengguna", "AbortError"));
+    // Best-effort: minta server OpenCode ikut membatalkan (endpoint bisa berbeda antar versi; error diabaikan).
+    ocPost(`/api/session/${q.current.sessionId}/abort`, {}, 10000).catch(() => {});
+  }
+  return { stopped, dropped };
+}
+
+async function cmdStop(ctx) {
+  const { stopped, dropped } = await stopChat(ctx.chat.id);
+  if (!stopped && !dropped) return ctx.reply("ℹ️ Tidak ada proses yang sedang berjalan.");
+  await ctx.reply(`⏹ Dihentikan${dropped ? ` (+${dropped} antrian dibatalkan)` : ""}.`);
+}
+bot.command("stop", cmdStop);
+
+async function lastAssistantText(sessionId) {
+  try {
+    const msgs = await getSessionContext(sessionId);
+    const list = Array.isArray(msgs) ? msgs : [];
+    for (let i = list.length - 1; i >= 0; i--) {
+      const role = msgRole(list[i]);
+      if (role === "user") break; // jangan ambil jawaban dari turn sebelumnya
+      if (role === "assistant") {
+        const t = extractText(list[i]).trim();
+        if (t) return t;
+      }
+    }
+  } catch { /* abaikan */ }
+  return "";
+}
+
+async function runChat(item) {
+  const { ctx, sessionId, prompt } = item;
+  const chatId = ctx.chat.id;
+  const dirs = await getWorkDirs(sessionId);
+  const fullPrompt = primedSessions.has(sessionId) ? prompt : buildPrimer(dirs) + prompt;
+  item.abort = new AbortController();
+  const startedAt = Date.now();
+
   ctx.sendChatAction("typing").catch(() => {});
   const typingTimer = setInterval(() => ctx.sendChatAction("typing").catch(() => {}), 4000);
-
-  // Pesan progres yang diedit berkala supaya terlihat bot masih bekerja,
-  // bukan diam/macet saat generate lama.
-  const startedAt = Date.now();
   const progressMsg = await ctx.reply("⏳ Memproses ke OpenCode...").catch(() => null);
   const progressTimer = setInterval(async () => {
     if (!progressMsg) return;
     const sec = Math.round((Date.now() - startedAt) / 1000);
     try {
-      await ctx.telegram.editMessageText(ctx.chat.id, progressMsg.message_id, undefined, `⏳ Masih memproses... ${sec} detik`);
+      await ctx.telegram.editMessageText(chatId, progressMsg.message_id, undefined, `⏳ Masih memproses... ${fmtDur(sec)}  (/stop untuk batal)`);
     } catch { /* abaikan */ }
   }, 15000);
 
   try {
-    console.log(`[${new Date().toISOString()}] Pesan dari ${ctx.from?.username || ctx.from?.id}: ${prompt.slice(0, 80)}`);
-    const response = await generateChat(sessionId, prompt, buildGenerateExtras(ctx));
+    console.log(`[${new Date().toISOString()}] Pesan dari ${ctx.from?.username || ctx.from?.id}: ${prompt.slice(0, 80).replace(/\n/g, " ")}`);
+    const response = await generateChat(sessionId, fullPrompt, buildGenerateExtras(ctx), item.abort.signal);
+    primedSessions.add(sessionId);
+
     let replyText = extractGenerateText(response);
     if (!replyText) {
-      // Fallback: ambil teks assistant terakhir dari context sesi.
-      try {
-        const msgs = await getSessionContext(sessionId);
-        const list = Array.isArray(msgs) ? msgs : [];
-        for (let i = list.length - 1; i >= 0; i--) {
-          if (list[i].role === "assistant") {
-            const t = extractText(list[i]);
-            if (t.trim()) { replyText = t; break; }
-          }
-        }
-      } catch { /* abaikan, pakai pesan di bawah */ }
+      console.log("[debug] generate tanpa teks, respons mentah:", JSON.stringify(response)?.slice(0, 600));
+      replyText = await lastAssistantText(sessionId);
     }
+    if (!replyText) {
+      // Turn penuh tool kadang tidak menghasilkan teks akhir -> minta ringkasan dari sesi yang sama.
+      try {
+        const r2 = await generateChat(
+          sessionId,
+          "Tanpa menjalankan tool apa pun, tulis ringkasan singkat apa yang baru saja kamu kerjakan dan hasil akhirnya. Sebutkan path absolut file hasil jika ada.",
+          {},
+          item.abort.signal
+        );
+        replyText = extractGenerateText(r2);
+      } catch (e) {
+        if (item.stopped) throw e;
+      }
+    }
+
+    const files = collectResultFiles(dirs, startedAt, replyText);
     if (replyText) await sendLongMessage(ctx, replyText);
-    else await ctx.reply("⚠️ Tidak ada balasan dari OpenCode (jawaban kosong). Coba kirim /new lalu ulangi pesan Anda.");
+    if (files.length) await sendResultFiles(ctx, files);
+    if (!replyText && !files.length) {
+      await ctx.reply("⚠️ OpenCode selesai tetapi tidak mengembalikan teks maupun file. Detail ada di log bot. Coba ulangi atau /new.");
+    }
   } catch (err) {
+    if (item.stopped) return;
     console.error("Error:", err);
     if (err?.name === "TimeoutError" || err?.name === "AbortError") {
-      await ctx.reply("⏳ OpenCode tidak membalas dalam 10 menit (timeout). Coba lagi / kirim pesan lebih singkat.");
+      await ctx.reply(`⏳ OpenCode tidak membalas dalam ${Math.round(GENERATE_TIMEOUT_MS / 60000)} menit (timeout). Coba lagi / pecah tugasnya.`);
     } else if (String(err.message).startsWith("404") || String(err.message).includes("not found")) {
       setSessionId(ctx, null);
+      primedSessions.delete(sessionId);
+      workDirsCache.delete(sessionId);
       await ctx.replyWithHTML("⚠️ Sesi expired. Buat baru dengan /new", sessionKeyboard);
     } else {
       await ctx.reply(`❌ Error: ${err.message || "Unknown"}`);
@@ -464,11 +893,75 @@ async function runChat(ctx, sessionId, prompt) {
   } finally {
     clearInterval(typingTimer);
     clearInterval(progressTimer);
-    if (progressMsg) {
-      await ctx.telegram.deleteMessage(ctx.chat.id, progressMsg.message_id).catch(() => {});
-    }
-    busyChats.delete(chatId);
+    if (progressMsg) await ctx.telegram.deleteMessage(chatId, progressMsg.message_id).catch(() => {});
   }
+}
+
+// ========== HAPUS CHAT ==========
+const deleteKeyboard = Markup.inlineKeyboard([
+  [Markup.button.callback("🧹 Bersihkan Layar Chat", "del_screen")],
+  [Markup.button.callback("🔄 Reset Percakapan (sesi baru)", "del_reset")],
+  [Markup.button.callback("💥 Bersihkan Layar + Reset", "del_all")],
+  [Markup.button.callback("📂 Hapus Sesi Tertentu", "del_pick")],
+  [Markup.button.callback("❌ Tutup", "del_close")],
+]);
+
+function deleteMenuText() {
+  return (
+    `<b>🗑 Hapus Chat</b>\n\n` +
+    `🧹 <b>Bersihkan Layar</b> — hapus pesan Telegram di chat ini (bot hanya bisa menghapus pesan &lt; 48 jam).\n` +
+    `🔄 <b>Reset Percakapan</b> — hapus sesi aktif dari server OpenCode lalu mulai sesi baru (memori AI kosong).\n` +
+    `💥 <b>Keduanya</b> sekaligus.\n` +
+    `📂 <b>Hapus Sesi Tertentu</b> — pilih sesi lama untuk dihapus permanen.`
+  );
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Telegram tidak punya "hapus semua". Caranya: deleteMessages (maks 100 ID/panggilan) untuk
+// ID yang tercatat + sapuan ID ke belakang. ID yang tidak ada/terlalu lama dilewati oleh Telegram.
+async function clearScreen(ctx, session = null) {
+  const chatId = ctx.chat.id;
+  const status = await ctx.reply("🧹 Membersihkan chat...").catch(() => null);
+  const fromId = Math.max(status?.message_id || 0, ctx.callbackQuery?.message?.message_id || 0, ctx.message?.message_id || 0);
+  const tracked = new Set(chatMsgs.get(chatId) || []);
+  const ids = new Set(tracked);
+  for (let id = fromId; id > Math.max(0, fromId - CLEAR_SWEEP_RANGE); id--) ids.add(id);
+  const all = [...ids].filter((i) => i <= fromId).sort((a, b) => b - a);
+
+  for (let i = 0; i < all.length; i += 100) {
+    const batch = all.slice(i, i + 100);
+    try {
+      await ctx.telegram.callApi("deleteMessages", { chat_id: chatId, message_ids: batch });
+    } catch {
+      for (const id of batch.filter((x) => tracked.has(x))) {
+        await ctx.telegram.callApi("deleteMessage", { chat_id: chatId, message_id: id }).catch(() => {});
+      }
+    }
+    await sleep(250);
+  }
+  chatMsgs.delete(chatId);
+  await ctx.replyWithHTML(
+    session ? `✨ <b>Chat dibersihkan & percakapan baru dimulai.</b>\n\n${formatSessionInfo(session)}` : `✨ <b>Chat dibersihkan.</b>`,
+    mainKeyboard
+  );
+}
+
+async function resetConversation(ctx) {
+  const chatId = ctx.chat.id;
+  await stopChat(chatId);
+  const old = getSessionId(ctx);
+  if (old) {
+    await deleteSession(old).catch((e) => console.error("deleteSession:", e.message));
+    primedSessions.delete(old);
+    workDirsCache.delete(old);
+  }
+  setSessionId(ctx, null);
+  pickerCache.delete(`${chatId}:sespick`);
+  pickerCache.delete(`${chatId}:sesdel`);
+  const session = await createSession();
+  setSessionId(ctx, session.id);
+  return session;
 }
 
 // ========== STICKER MEDIA HANDLER ==========
@@ -606,6 +1099,7 @@ const MENUS = {
   model: (ctx) => [modelMenuText(ctx), modelKeyboard],
   agent: (ctx) => [agentMenuText(ctx), agentKeyboard],
   settings: (ctx) => [settingsMenuText(ctx), settingsKeyboard],
+  delete: () => [deleteMenuText(), deleteKeyboard],
 };
 
 async function openMenu(ctx, name) {
@@ -640,7 +1134,7 @@ const PICKERS = {
   sesdel: {
     title: "🗑 Hapus Sesi",
     hint: "Tap sesi yang ingin DIHAPUS PERMANEN dari server.",
-    menu: "session",
+    menu: "delete",
     confirm: true,
     load: async () => PICKERS.sespick.load(),
     selected: (ctx) => getSessionId(ctx),
@@ -744,12 +1238,14 @@ async function cmdHelp(ctx) {
       `/help - Bantuan ini\n` +
       `/new - Buat sesi baru cepat\n` +
       `/menu - Menu utama (tombol)\n` +
-      `/cancel - Batalkan proses stiker yang sedang berjalan\n\n` +
+      `/cancel - Batalkan proses stiker yang sedang berjalan\n` +
+      `/stop - Hentikan proses AI yang sedang jalan + kosongkan antrian\n` +
+      `/file &lt;path&gt; - Kirim file dari folder proyek sesi\n\n` +
       `<b>📋 Sesi:</b>\n` +
       `/session - Info sesi aktif\n` +
       `/sessions - Daftar semua sesi\n` +
       `/clear - Lepas sesi aktif\n` +
-      `/deletechat - Hapus chat/sesi (dengan konfirmasi)\n\n` +
+      `/deletechat - Hapus chat: bersihkan layar / reset percakapan / hapus sesi\n\n` +
       `<b>🤖 Model & Agent:</b>\n` +
       `/model - Kelola model\n` +
       `/agent - Kelola agent\n\n` +
@@ -811,13 +1307,9 @@ async function cmdSessions(ctx) {
 }
 bot.command("sessions", cmdSessions);
 
-// Hapus chat/sesi: buka picker hapus (ada konfirmasi sebelum benar-benar terhapus)
+// Hapus chat: menu (bersihkan layar / reset percakapan / hapus sesi tertentu), semuanya dengan konfirmasi
 async function cmdDeleteChat(ctx) {
-  try {
-    await openPicker(ctx, "sesdel");
-  } catch (err) {
-    await ctx.reply("❌ Error: " + err.message);
-  }
+  await openMenu(ctx, "delete");
 }
 bot.command("deletechat", cmdDeleteChat);
 bot.command("hapuschat", cmdDeleteChat);
@@ -964,6 +1456,7 @@ bot.on("text", async (ctx) => {
   if (text === "📜 Riwayat") return cmdHistory(ctx);
   if (text === "🎨 Stiker") return cmdStickerMenu(ctx);
   if (text === "🗑 Hapus Chat") return cmdDeleteChat(ctx);
+  if (text === "⏹ Stop") return cmdStop(ctx);
   if (text === "⚙️ Pengaturan") return cmdSettings(ctx);
   if (text === "❓ Bantuan") return cmdHelp(ctx);
 
@@ -1026,46 +1519,43 @@ bot.on("text", async (ctx) => {
   }
 
   // ----- Pesan biasa ke OpenCode -----
-  const sessionId = await ensureSession(ctx);
-  if (!sessionId) return;
-
   // Tidak di-await: handler langsung selesai agar bot tetap responsif.
-  runChat(ctx, sessionId, text).catch((e) => console.error("runChat error:", e));
+  submitPrompt(ctx, text).catch((e) => console.error("submitPrompt error:", e));
 });
 
-// Foto -> stiker statis
+// ========== LAMPIRAN: foto / video / dokumen / audio ==========
+// Foto -> stiker statis (mode stiker) atau dikirim ke OpenCode
 bot.on("photo", async (ctx) => {
   const state = getUserStickerState(ctx.from.id);
-  if (state.step === "waiting_sticker_media") {
-    await handleStickerMedia(ctx, state, "image");
-  }
+  if (state.step === "waiting_sticker_media") return handleStickerMedia(ctx, state, "image");
+  const p = ctx.message.photo[ctx.message.photo.length - 1];
+  queueAttachment(ctx, { kind: "gambar", fileId: p.file_id, name: `foto_${p.file_unique_id}.jpg`, size: p.file_size || 0 });
 });
 
-// Video / video note / GIF (animation) -> stiker video; voice/audio tidak bisa
+// Video / video note / GIF / voice / audio
 bot.on(["video", "video_note", "animation", "voice", "audio"], async (ctx) => {
   const state = getUserStickerState(ctx.from.id);
   const m = ctx.message;
   const inFlow = state.step === "waiting_sticker_media";
 
   if (m.voice || m.audio) {
-    if (inFlow) {
-      await ctx.reply("❌ Stiker Telegram tidak mendukung suara. Kirim video atau GIF.");
-    }
-    return;
+    if (inFlow) return ctx.reply("❌ Stiker Telegram tidak mendukung suara. Kirim video atau GIF.");
+    const a = m.voice || m.audio;
+    return queueAttachment(ctx, {
+      kind: "audio",
+      fileId: a.file_id,
+      name: a.file_name || `${m.voice ? "voice" : "audio"}_${a.file_unique_id}${m.voice ? ".ogg" : ".mp3"}`,
+      size: a.file_size || 0,
+    });
   }
 
-  if (inFlow) {
-    await handleStickerMedia(ctx, state, "video");
-    return;
-  }
+  if (inFlow) return handleStickerMedia(ctx, state, "video");
 
-  await ctx.replyWithHTML(
-    `🎬 <b>Video terdeteksi!</b>\n\n` +
-      `Mau dijadikan stiker video? Kirim /sticker_create dulu, lalu kirim ulang videonya.`
-  );
+  const v = m.video || m.video_note || m.animation;
+  queueAttachment(ctx, { kind: "video", fileId: v.file_id, name: v.file_name || `video_${v.file_unique_id}.mp4`, size: v.file_size || 0 });
 });
 
-// Dokumen: media untuk stiker, atau file teks untuk OpenCode
+// Dokumen: media untuk stiker, file teks kecil (dibaca langsung), atau file lain (disimpan & path-nya diberikan ke OpenCode)
 bot.on("document", async (ctx) => {
   const state = getUserStickerState(ctx.from.id);
   const file = ctx.message.document;
@@ -1080,31 +1570,28 @@ bot.on("document", async (ctx) => {
 
   const isText =
     file.mime_type?.startsWith("text/") ||
-    /\.(txt|md|json|js|ts|py|jsx|tsx|html|css|yaml|yml)$/i.test(file.file_name || "");
+    /\.(txt|md|json|js|ts|py|jsx|tsx|html|css|yaml|yml|csv|sh|sql)$/i.test(file.file_name || "");
 
-  if (!isText) {
-    return ctx.reply("⚠️ Hanya file teks (.txt, .md, .json, .js, .py, dll) yang didukung untuk OpenCode");
+  if (isText && (!file.file_size || file.file_size <= 100 * 1024)) {
+    try {
+      const fileLink = await ctx.telegram.getFileLink(file.file_id);
+      const response = await fetch(fileLink.href, { signal: AbortSignal.timeout(60000) });
+      if (!response.ok) throw new Error(`Download gagal (${response.status})`);
+      const content = await response.text();
+      const caption = ctx.message.caption ? `${ctx.message.caption}\n\n` : "";
+      submitPrompt(ctx, `${caption}[File: ${file.file_name}]\n\n${content}`).catch((e) => console.error("submitPrompt error:", e));
+    } catch (err) {
+      await ctx.reply("❌ Gagal memproses file: " + err.message);
+    }
+    return;
   }
-  if (file.file_size && file.file_size > 1024 * 1024) {
-    return ctx.reply("⚠️ File teks terlalu besar (maks 1MB).");
-  }
 
-  const sessionId = await ensureSession(ctx);
-  if (!sessionId) return;
-
-  try {
-    const fileLink = await ctx.telegram.getFileLink(file.file_id);
-    const response = await fetch(fileLink.href);
-    if (!response.ok) throw new Error(`Download gagal (${response.status})`);
-    const content = await response.text();
-    const caption = ctx.message.caption ? `${ctx.message.caption}\n\n` : "";
-
-    runChat(ctx, sessionId, `${caption}[File: ${file.file_name}]\n\n${content}`).catch((e) =>
-      console.error("runChat error:", e)
-    );
-  } catch (err) {
-    await ctx.reply("❌ Gagal memproses file: " + err.message);
-  }
+  queueAttachment(ctx, {
+    kind: file.mime_type?.startsWith("image/") ? "gambar" : "dokumen",
+    fileId: file.file_id,
+    name: file.file_name || `dokumen_${file.file_unique_id}`,
+    size: file.file_size || 0,
+  });
 });
 
 // ========== CALLBACK QUERIES ==========
@@ -1351,6 +1838,51 @@ bot.action("settings_reset", async (ctx) => {
 
 bot.action("settings_close", closeMessage);
 
+// --- Hapus Chat ---
+const DEL_CONFIRM = {
+  screen: "Semua pesan di chat ini (yang &lt; 48 jam) akan dihapus dari layar Telegram. Sesi OpenCode TIDAK berubah.",
+  reset: "Sesi aktif akan dihapus PERMANEN dari server OpenCode dan diganti sesi baru. Layar Telegram tidak dibersihkan.",
+  all: "Sesi aktif dihapus PERMANEN dari server OpenCode, sesi baru dibuat, dan layar Telegram dibersihkan.",
+};
+
+bot.action("del_pick", async (ctx) => {
+  await safeAnswer(ctx);
+  try {
+    await openPicker(ctx, "sesdel");
+  } catch (err) {
+    await ctx.reply("❌ Error: " + err.message);
+  }
+});
+
+bot.action(/^del_(screen|reset|all)$/, async (ctx) => {
+  const mode = ctx.match[1];
+  await safeAnswer(ctx);
+  await showMenu(
+    ctx,
+    `<b>⚠️ Yakin?</b>\n\n${DEL_CONFIRM[mode]}\n\nTindakan ini tidak bisa dibatalkan.`,
+    Markup.inlineKeyboard([[Markup.button.callback("✅ Ya, lanjut", `del_${mode}_yes`), Markup.button.callback("↩️ Batal", "go_delete")]])
+  );
+});
+
+bot.action(/^del_(screen|reset|all)_yes$/, async (ctx) => {
+  const mode = ctx.match[1];
+  await safeAnswer(ctx, "⏳ Memproses...");
+  try {
+    let session = null;
+    if (mode !== "screen") session = await resetConversation(ctx);
+    if (mode === "reset") {
+      await showMenu(ctx, `✅ <b>Percakapan di-reset</b>\n\n${formatSessionInfo(session)}`, sessionKeyboard);
+    } else {
+      await clearScreen(ctx, session);
+    }
+  } catch (err) {
+    console.error("Hapus chat error:", err);
+    await ctx.reply("❌ Gagal: " + (err.description || err.message));
+  }
+});
+
+bot.action("del_close", closeMessage);
+
 // ========== STICKER CALLBACK QUERIES ==========
 bot.action("sticker_create_pack", async (ctx) => {
   await startCreatePack(ctx);
@@ -1466,6 +1998,9 @@ async function launchWithRetry() {
             { command: "sticker", description: "Stiker maker" },
             { command: "settings", description: "Pengaturan" },
             { command: "status", description: "Status server" },
+            { command: "stop", description: "Hentikan proses AI" },
+            { command: "deletechat", description: "Hapus chat / reset percakapan" },
+            { command: "file", description: "Kirim file dari proyek" },
             { command: "cancel", description: "Batalkan proses stiker" },
             { command: "help", description: "Bantuan" },
           ])
