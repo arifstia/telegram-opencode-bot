@@ -50,7 +50,7 @@ jobs:
           python3 - <<'PY'
           import json, os
           cfg = {
-            "model": "bazaarlink/deepseek/deepseek-flash-free:free",
+            "model": "bazaarlink/nvidia/nemotron-3.5-lightning-free:free",
             "provider": {
               "bazaarlink": {
                   "npm": "@ai-sdk/openai-compatible",

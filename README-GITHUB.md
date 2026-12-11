@@ -11,7 +11,7 @@ port terbuka, atau VPS.
 | Durasi | Maks **360 menit (6 jam)** per run, lalu mati. Trigger manual lagi untuk lanjut. |
 | Biaya | Repo **publik** = gratis (runner standar). Repo privat memakai kuota menit (free ±2000 menit/bulan ≈ 5 run) |
 | Lokasi code | Project di repo harus **sama folder** dengan workflow ini (`.github/workflows/telegram-bot.yml` di root repo) |
-| Model default | `9router` Anda menunjuk `127.0.0.1:20128` (lokal) → **tidak ada** di GitHub. Workflow memakai BazaarLink sebagai satu-satunya provider (model utama `bazaarlink/deepseek/deepseek-flash-free:free`) |
+| Model default | `9router` Anda menunjuk `127.0.0.1:20128` (lokal) → **tidak ada** di GitHub. Workflow memakai BazaarLink sebagai satu-satunya provider (model utama `bazaarlink/nvidia/nemotron-3.5-lightning-free:free`) |
 | Satu instance | Workflow pakai `concurrency` cancel-in-progress: run baru membatalkan run lama (cegah konflik 409) |
 | 24/7 sejati | Tidak bisa di Actions. Untuk selalu online: jalankan lokal (PC/HP Termux) atau VPS |
 
@@ -40,7 +40,7 @@ git push -u origin main
 ### 3. Jalankan
 Tab **Actions** → workflow **Telegram OpenCode Bot** → **Run workflow** (tanpa input).
 
-Model utama bot adalah `bazaarlink/deepseek/deepseek-flash-free:free`. Model gratis BazaarLink lain yang tersedia di menu 🤖 Model bot:
+Model utama bot adalah `bazaarlink/nvidia/nemotron-3.5-lightning-free:free`. Model gratis BazaarLink lain yang tersedia di menu 🤖 Model bot:
 `deepseek/deepseek-flash-free:free`, `qwen/qwen3.7-flash:free`, `nvidia/nemotron-3.5-lightning-free:free`, `stealth/glyph-cluster:free`, `reflection/beam-contributor:free`, `deepseek/deepseek-v4-flash-0731free:free`, `auto:free` — bisa diganti dari Telegram.
 
 > **ccode tidak bisa dipakai gratis dari tool lain.** Error resminya:
