@@ -364,7 +364,19 @@ function extractText(m) {
   if (Array.isArray(m.content)) {
     return m.content.map((p) => (typeof p === "string" ? p : p?.text || "")).join("");
   }
+  if (Array.isArray(m.parts)) {
+    return m.parts.map((p) => (typeof p === "string" ? p : p?.text || "")).join("");
+  }
   return "";
+}
+
+// Jawaban generate kadang tidak ada di field .text (mis. turn yang banyak
+// memakai tool): coba .parts/.content/.message, terakhir context sesi.
+function extractGenerateText(response) {
+  if (!response) return "";
+  if (typeof response.text === "string" && response.text.trim()) return response.text;
+  const t = extractText(response) || extractText(response.message);
+  return t ? t.trim() : "";
 }
 
 function formatSessionInfo(session) {
@@ -423,9 +435,22 @@ async function runChat(ctx, sessionId, prompt) {
   try {
     console.log(`[${new Date().toISOString()}] Pesan dari ${ctx.from?.username || ctx.from?.id}: ${prompt.slice(0, 80)}`);
     const response = await generateChat(sessionId, prompt, buildGenerateExtras(ctx));
-    const replyText = response?.text || null;
+    let replyText = extractGenerateText(response);
+    if (!replyText) {
+      // Fallback: ambil teks assistant terakhir dari context sesi.
+      try {
+        const msgs = await getSessionContext(sessionId);
+        const list = Array.isArray(msgs) ? msgs : [];
+        for (let i = list.length - 1; i >= 0; i--) {
+          if (list[i].role === "assistant") {
+            const t = extractText(list[i]);
+            if (t.trim()) { replyText = t; break; }
+          }
+        }
+      } catch { /* abaikan, pakai pesan di bawah */ }
+    }
     if (replyText) await sendLongMessage(ctx, replyText);
-    else await ctx.reply("⚠️ Tidak ada balasan dari OpenCode");
+    else await ctx.reply("⚠️ Tidak ada balasan dari OpenCode (jawaban kosong). Coba kirim /new lalu ulangi pesan Anda.");
   } catch (err) {
     console.error("Error:", err);
     if (err?.name === "TimeoutError" || err?.name === "AbortError") {
