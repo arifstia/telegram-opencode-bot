@@ -7,15 +7,6 @@ name: Telegram OpenCode Bot
 
 on:
   workflow_dispatch:
-    inputs:
-      base_url:
-        description: "Base URL API provider (OpenAI-compatible)"
-        required: true
-        default: "https://100milionseek.top/v1"
-      model_id:
-        description: "ID model di provider tersebut (tanpa nama provider)"
-        required: true
-        default: "deepseek-v4.1-flash-free"
 
 # Satu instance saja: run baru membatalkan run lama (cegah konflik 409 polling)
 concurrency:
@@ -30,7 +21,6 @@ jobs:
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       OPENCODE_PASSWORD: ${{ secrets.OPENCODE_SERVER_PASSWORD }}
       OPENCODE_BASE_URL: http://localhost:4097
-      OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
       BAZAARLINK_API_KEY: ${{ secrets.BAZAARLINK_API_KEY }}
       ALLOWED_USER_IDS: ${{ secrets.ALLOWED_USER_IDS }}
     steps:
@@ -53,50 +43,20 @@ jobs:
           echo "$HOME/.opencode/bin" >> "$GITHUB_PATH"
           opencode --version
 
-      - name: Buat config OpenCode (provider generik dari input + secret)
-        env:
-          INPUT_BASE_URL: ${{ inputs.base_url }}
-          INPUT_MODEL_ID: ${{ inputs.model_id }}
+      - name: Buat config OpenCode (provider BazaarLink saja)
         run: |
           mkdir -p ~/.config/opencode
           python3 - <<'PY'
           import json, os
-          base_url = os.environ.get("INPUT_BASE_URL") or "https://100milionseek.top/v1"
-          model_id = os.environ.get("INPUT_MODEL_ID") or "deepseek-v4.1-flash-free"
           cfg = {
-            "model": f"custom/{model_id}",
+            "model": "bazaarlink/auto:free",
             "provider": {
-              "custom": {
-                "npm": "@ai-sdk/openai-compatible",
-                "name": "Custom API",
-                "options": {
-                  "baseURL": base_url,
-                  "apiKey": os.environ.get("OPENCODE_API_KEY", ""),
-                },
-                "models": {
-                  model_id: {"name": model_id},
-                },
-              }
-            },
-          }
-          # 10 model gratis BazaarLink: aktif kalau secret BAZAARLINK_API_KEY di-set,
-          # atau kalau base_url input memang BazaarLink (pakai OPENCODE_API_KEY).
-          bazaarlink_key = os.environ.get("BAZAARLINK_API_KEY") or (
-              os.environ.get("OPENCODE_API_KEY", "")
-              if base_url.rstrip("/") == "https://api.bazaarlink.ai/v1"
-              else ""
-          )
-          # Kalau base_url input memang BazaarLink, model default (custom/...) juga pakai key BazaarLink,
-          # bukan OPENCODE_API_KEY yang mungkin untuk provider lain.
-          if base_url.rstrip("/") == "https://api.bazaarlink.ai/v1" and bazaarlink_key:
-              cfg["provider"]["custom"]["options"]["apiKey"] = bazaarlink_key
-          if bazaarlink_key:
-              cfg["provider"]["bazaarlink"] = {
+              "bazaarlink": {
                   "npm": "@ai-sdk/openai-compatible",
                   "name": "BazaarLink (direct)",
                   "options": {
                       "baseURL": "https://api.bazaarlink.ai/v1",
-                      "apiKey": bazaarlink_key,
+                      "apiKey": os.environ.get("BAZAARLINK_API_KEY", ""),
                   },
                   "models": {
                       "deepseek/deepseek-flash-free:free": {"name": "DeepSeek Flash Free (free)", "modalities": {"input": ["text"], "output": ["text"]}},
@@ -108,19 +68,18 @@ jobs:
                       "auto:free": {"name": "Auto Router (free)", "modalities": {"input": ["text"], "output": ["text"]}},
                   },
               }
-          # BazaarLink jadi model utama bot bila key-nya tersedia.
-          if bazaarlink_key:
-              cfg["model"] = "bazaarlink/auto:free"
+            },
+          }
           with open(os.path.expanduser("~/.config/opencode/opencode.json"), "w") as f:
               json.dump(cfg, f, indent=2)
-          print("config written, base_url =", base_url, "| model =", cfg["model"], "| bazaarlink_models =", len(cfg["provider"].get("bazaarlink", {}).get("models", {})))
+          print("config written, model =", cfg["model"], "| bazaarlink_models =", len(cfg["provider"]["bazaarlink"]["models"]))
           PY
 
       - name: Cek secrets wajib
         run: |
           missing=""
           if [ -z "$TELEGRAM_BOT_TOKEN" ]; then missing="$missing TELEGRAM_BOT_TOKEN"; fi
-          if [ -z "$OPENCODE_API_KEY" ]; then missing="$missing OPENCODE_API_KEY"; fi
+          if [ -z "$BAZAARLINK_API_KEY" ]; then missing="$missing BAZAARLINK_API_KEY"; fi
           if [ -n "$missing" ]; then
             echo "::error::Secret berikut belum di-set:$missing — tambahkan di Settings → Secrets and variables → Actions (nama harus persis sama).Abort run."
             exit 1
