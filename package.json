@@ -1,0 +1,19 @@
+{
+  "name": "telegram-opencode-bot",
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "start": "node --dns-result-order=ipv4first index.js",
+    "dev": "node --dns-result-order=ipv4first --watch index.js"
+  },
+  "dependencies": {
+    "@opencode/sdk": "0.0.0-beta-19507",
+    "telegraf": "^4.16.3",
+    "dotenv": "^16.4.5",
+    "fluent-ffmpeg": "^2.1.3",
+    "@ffmpeg-installer/ffmpeg": "^1.1.0"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

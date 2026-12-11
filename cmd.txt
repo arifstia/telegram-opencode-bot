@@ -1,0 +1,123 @@
+====================================================================
+  TELEGRAM BOT OPENCODE - DAFTAR COMMAND (UBUNTU)
+  Path project : /root/telegram-opencode-bot
+  File ini     : /storage/emulated/0/telebot/cmd.txt
+  Port server  : 4097
+  Password     : PASSWORD_SERVER_ANDA (permanen, lewat env var)
+====================================================================
+
+--------------------------------------------------------------------
+1) NYALAKAN SERVER OPENCODE (Terminal 1)
+--------------------------------------------------------------------
+# Kalau server lama masih jalan: tekan Ctrl+C dulu, lalu:
+
+OPENCODE_SERVER_PASSWORD=PASSWORD_SERVER_ANDA opencode serve --port 4097
+
+Tunggu muncul:  server listening on http://127.0.0.1:4097
+(Tidak ada baris "server password ..." karena password sudah tetap.)
+
+JANGAN jalankan `opencode serve` tanpa env var di atas:
+passwordnya berubah-ubah tiap start dan bot pasti 401 Unauthorized.
+
+--------------------------------------------------------------------
+2) NYALAKAN BOT TELEGRAM (Terminal 2 / tab baru)
+--------------------------------------------------------------------
+cd /root/telegram-opencode-bot
+npm install        # hanya pertama kali / kalau node_modules hilang
+npm start
+
+Tunggu muncul:
+  🤖 Bot Telegram berjalan...
+  📡 OpenCode API: http://localhost:4097
+
+Restart bot setelah edit kode: Ctrl+C di terminal bot, lalu npm start lagi.
+
+--------------------------------------------------------------------
+3) CEK STATUS
+--------------------------------------------------------------------
+# Server OpenCode jalan + password cocok? (harus keluar JSON version)
+curl -s -u "opencode:PASSWORD_SERVER_ANDA" http://localhost:4097/api/info
+
+# Isi .env sekarang
+cat /root/telegram-opencode-bot/.env
+
+# Bot masih jalan?
+ps aux | grep "[n]ode index.js"
+
+# Cek syntax bot
+node --check /root/telegram-opencode-bot/index.js
+echo OK
+
+--------------------------------------------------------------------
+4) COMMAND DI TELEGRAM (ketik di chat bot)
+--------------------------------------------------------------------
+/start           Tampilkan menu utama
+/help            Bantuan lengkap
+/new             Buat sesi OpenCode baru
+/session         Info sesi yang sedang aktif
+/sessions        Daftar semua sesi
+/clear           Lupakan sesi aktif (pesan berikutnya bikin sesi baru)
+/history         Tampilkan 10 pesan terakhir
+/export          Download sesi sebagai file JSON + Markdown
+/model           Lihat daftar model AI
+/agent           Lihat daftar agent
+/settings        Pengaturan bot
+/status          Status server OpenCode
+/ping            Tes latency ke server
+/sticker         Menu stiker maker
+/sticker_create  Buat pack stiker baru langsung
+
+Tombol bawah chat (hasilnya sama dengan command di atas):
+  [🆕 Sesi Baru]    = /new
+  [📋 Daftar Sesi]  = /sessions
+  [🤖 Model]        = /model
+  [🎭 Agent]        = /agent
+  [📜 Riwayat]      = /history
+  [🎨 Stiker]       = /sticker
+  [⚙️ Pengaturan]   = /settings
+  [❓ Bantuan]      = /help
+
+Chat biasa (bukan command) = dikirim ke OpenCode di sesi aktif.
+
+--------------------------------------------------------------------
+5) KIRIM FILE KE OPENCODE
+--------------------------------------------------------------------
+Kirim file .txt / .md / .json / .js / .ts / .py / .html / .css
+ke chat bot -> isinya dibaca dan jadi konteks untuk sesi aktif.
+
+--------------------------------------------------------------------
+6) BIKIN STIKER (video + suara bisa)
+--------------------------------------------------------------------
+1. Ketik /sticker  (atau teken tombol [🎨 Stiker])
+2. Tekan [📦 Buat Pack Baru]
+   -> ketik nama pack, contoh: stiker_saya
+   -> ketik judul pack, contoh: Stiker Saya
+3a. Stiker TANPA suara:
+    Tekan [➕ Tambah Stiker] -> kirim foto / video / GIF -> ketik emojinya
+3b. Stiker DENGAN suara:
+    Tekan [🎬 Video Stiker (Suara)] -> kirim video / voice message (maks 3 detik)
+    -> ketik emojinya
+4. Stiker langsung masuk ke pack. Ulangi langkah 3 untuk menambah.
+Tombol lain: [📋 Pack Saya] lihat pack, [🗑 Hapus Pack] hapus via @Stickers.
+
+Batas Telegram: maks 120 stiker/pack, video stiker maks 3 detik,
+ukuran otomatis jadi 512x512.
+
+--------------------------------------------------------------------
+7) FILE .env (isi yang benar)
+--------------------------------------------------------------------
+TELEGRAM_BOT_TOKEN=TOKEN_BOT_ANDA
+OPENCODE_BASE_URL=http://localhost:4097
+OPENCODE_PASSWORD=PASSWORD_SERVER_ANDA
+
+--------------------------------------------------------------------
+8) TROUBLESHOOTING
+--------------------------------------------------------------------
+Bot balas "❌ Error: 401"        -> password .env tidak cocok, server harus
+                                   dijalankan dengan env OPENCODE_SERVER_PASSWORD=PASSWORD_SERVER_ANDA
+Bot balas "❌ Error: 404"        -> sesi expired, ketik /new di Telegram
+Bot tidak balas sama sekali      -> cek: ps aux | grep "[n]ode index.js"
+Bot balas error lain             -> copy pesan error aslinya, kirim ke asisten
+Port 4097 sudah dipakai          -> Ctrl+C server lama di Terminal 1, ulangi langkah 1
+Server crash (Bun panic)         -> jalankan ulang langkah 1
+Stiker gagal                     -> pastikan FFmpeg ada: ffmpeg -version

@@ -1,0 +1,105 @@
+name: Telegram OpenCode Bot
+
+# Bot jalan di GitHub Actions TANPA VPS:
+# - OpenCode server + bot sama-sama jalan di runner (localhost)
+# - Bot polling keluar ke Telegram, jadi tidak butuh IP publik / port terbuka
+# - SATU run maksimal 6 jam (batas GitHub), setelah itu trigger manual lagi
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_url:
+        description: "Base URL API provider (OpenAI-compatible)"
+        required: true
+        default: "https://100milionseek.top/v1"
+      model_id:
+        description: "ID model di provider tersebut (tanpa nama provider)"
+        required: true
+        default: "deepseek-v4.1-flash-free"
+
+# Satu instance saja: run baru membatalkan run lama (cegah konflik 409 polling)
+concurrency:
+  group: telegram-opencode-bot
+  cancel-in-progress: true
+
+jobs:
+  bot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    env:
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      OPENCODE_PASSWORD: ${{ secrets.OPENCODE_SERVER_PASSWORD }}
+      OPENCODE_BASE_URL: http://localhost:4097
+      OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+      ALLOWED_USER_IDS: ${{ secrets.ALLOWED_USER_IDS }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install FFmpeg (untuk stiker)
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+
+      - name: Install dependency bot
+        run: npm install
+
+      - name: Install OpenCode CLI
+        run: |
+          curl -fsSL https://opencode.ai/install | bash
+          echo "$HOME/.opencode/bin" >> "$GITHUB_PATH"
+
+      - name: Buat config OpenCode (provider generik dari input + secret)
+        env:
+          INPUT_BASE_URL: ${{ inputs.base_url }}
+          INPUT_MODEL_ID: ${{ inputs.model_id }}
+        run: |
+          mkdir -p ~/.config/opencode
+          python3 - <<'PY'
+          import json, os
+          base_url = os.environ.get("INPUT_BASE_URL") or "https://100milionseek.top/v1"
+          model_id = os.environ.get("INPUT_MODEL_ID") or "deepseek-v4.1-flash-free"
+          cfg = {
+            "model": f"custom/{model_id}",
+            "provider": {
+              "custom": {
+                "npm": "@ai-sdk/openai-compatible",
+                "name": "Custom API",
+                "options": {
+                  "baseURL": base_url,
+                  "apiKey": os.environ.get("OPENCODE_API_KEY", ""),
+                },
+                "models": {
+                  model_id: {"name": model_id},
+                },
+              }
+            },
+          }
+          with open(os.path.expanduser("~/.config/opencode/opencode.json"), "w") as f:
+              json.dump(cfg, f, indent=2)
+          print("config written, base_url =", base_url, "| model =", cfg["model"])
+          PY
+
+      - name: Buat .env bot (dari secrets, tidak pernah masuk repo)
+        run: |
+          {
+            echo "TELEGRAM_BOT_TOKEN=$TELEGRAM_BOT_TOKEN"
+            echo "OPENCODE_BASE_URL=$OPENCODE_BASE_URL"
+            echo "OPENCODE_PASSWORD=$OPENCODE_PASSWORD"
+            echo "ALLOWED_USER_IDS=$ALLOWED_USER_IDS"
+          } > .env
+
+      - name: Jalankan OpenCode server (background) + bot (foreground)
+        run: |
+          OPENCODE_SERVER_PASSWORD="$OPENCODE_PASSWORD" opencode serve --port 4097 > /tmp/oc.log 2>&1 &
+          echo "Menunggu server OpenCode siap..."
+          for i in $(seq 1 30); do
+            if curl -s -o /dev/null -u "opencode:$OPENCODE_PASSWORD" http://localhost:4097/api/info; then
+              echo "Server siap."
+              break
+            fi
+            sleep 2
+          done
+          cat /tmp/oc.log || true
+          npm start

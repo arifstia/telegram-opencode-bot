@@ -1,0 +1,7 @@
+node_modules/
+.env
+temp/
+*.log
+*.bak*
+index.js.bak-picker-version
+.DS_Store
