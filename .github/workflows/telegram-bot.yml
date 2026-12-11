@@ -31,6 +31,7 @@ jobs:
       OPENCODE_PASSWORD: ${{ secrets.OPENCODE_SERVER_PASSWORD }}
       OPENCODE_BASE_URL: http://localhost:4097
       OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+      BAZAARLINK_API_KEY: ${{ secrets.BAZAARLINK_API_KEY }}
       ALLOWED_USER_IDS: ${{ secrets.ALLOWED_USER_IDS }}
     steps:
       - uses: actions/checkout@v4
@@ -78,9 +79,41 @@ jobs:
               }
             },
           }
+          # 10 model gratis BazaarLink: aktif kalau secret BAZAARLINK_API_KEY di-set,
+          # atau kalau base_url input memang BazaarLink (pakai OPENCODE_API_KEY).
+          bazaarlink_key = os.environ.get("BAZAARLINK_API_KEY") or (
+              os.environ.get("OPENCODE_API_KEY", "")
+              if base_url.rstrip("/") == "https://api.bazaarlink.ai/v1"
+              else ""
+          )
+          # Kalau base_url input memang BazaarLink, model default (custom/...) juga pakai key BazaarLink,
+          # bukan OPENCODE_API_KEY yang mungkin untuk provider lain.
+          if base_url.rstrip("/") == "https://api.bazaarlink.ai/v1" and bazaarlink_key:
+              cfg["provider"]["custom"]["options"]["apiKey"] = bazaarlink_key
+          if bazaarlink_key:
+              cfg["provider"]["bazaarlink"] = {
+                  "npm": "@ai-sdk/openai-compatible",
+                  "name": "BazaarLink (direct)",
+                  "options": {
+                      "baseURL": "https://api.bazaarlink.ai/v1",
+                      "apiKey": bazaarlink_key,
+                  },
+                  "models": {
+                      "nemotron-3.5-lightning-free": {"name": "Nemotron 3.5 Lightning Free", "modalities": {"input": ["text"], "output": ["text"]}},
+                      "glyph-cluster": {"name": "Glyph Cluster", "modalities": {"input": ["text"], "output": ["text"]}},
+                      "beam-contributor": {"name": "Beam Contributor", "modalities": {"input": ["text"], "output": ["text"]}},
+                      "deepseek/deepseek-flash-free:free": {"name": "DeepSeek Flash Free (free)", "modalities": {"input": ["text"], "output": ["text"]}},
+                      "qwen/qwen3.7-flash:free": {"name": "Qwen3.7 Flash (free)", "modalities": {"input": ["text", "image", "video"], "output": ["text"]}},
+                      "nvidia/nemotron-3.5-lightning-free:free": {"name": "Nemotron 3.5 Lightning Free (free)", "modalities": {"input": ["text"], "output": ["text"]}},
+                      "stealth/glyph-cluster:free": {"name": "Glyph Cluster (free)", "modalities": {"input": ["text"], "output": ["text"]}},
+                      "reflection/beam-contributor:free": {"name": "Beam Contributor (free)", "modalities": {"input": ["text"], "output": ["text"]}},
+                      "deepseek/deepseek-v4-flash-0731free:free": {"name": "DeepSeek V4 Flash 0731 (Free)", "modalities": {"input": ["text"], "output": ["text"]}},
+                      "auto:free": {"name": "Auto Router (free)", "modalities": {"input": ["text"], "output": ["text"]}},
+                  },
+              }
           with open(os.path.expanduser("~/.config/opencode/opencode.json"), "w") as f:
               json.dump(cfg, f, indent=2)
-          print("config written, base_url =", base_url, "| model =", cfg["model"])
+          print("config written, base_url =", base_url, "| model =", cfg["model"], "| bazaarlink_models =", len(cfg["provider"].get("bazaarlink", {}).get("models", {})))
           PY
 
       - name: Cek secrets wajib
