@@ -292,7 +292,8 @@ const mainKeyboard = Markup.keyboard([
   ["🆕 Sesi Baru", "📋 Daftar Sesi"],
   ["🤖 Model", "🎭 Agent"],
   ["📜 Riwayat", "🎨 Stiker"],
-  ["⚙️ Pengaturan", "❓ Bantuan"],
+  ["🗑 Hapus Chat", "⚙️ Pengaturan"],
+  ["❓ Bantuan"],
 ]).resize();
 
 const sessionKeyboard = Markup.inlineKeyboard([
@@ -319,7 +320,8 @@ const settingsKeyboard = Markup.inlineKeyboard([
 const mainMenuKeyboard = Markup.inlineKeyboard([
   [Markup.button.callback("📋 Sesi", "go_session"), Markup.button.callback("🤖 Model", "go_model")],
   [Markup.button.callback("🎭 Agent", "go_agent"), Markup.button.callback("⚙️ Pengaturan", "go_settings")],
-  [Markup.button.callback("🎨 Stiker", "go_sticker"), Markup.button.callback("❌ Tutup", "menu_close")],
+  [Markup.button.callback("🎨 Stiker", "go_sticker"), Markup.button.callback("🗑 Hapus Chat", "go_delete")],
+  [Markup.button.callback("❌ Tutup", "menu_close")],
 ]);
 
 const stickerKeyboard = Markup.inlineKeyboard([
@@ -721,7 +723,8 @@ async function cmdHelp(ctx) {
       `<b>📋 Sesi:</b>\n` +
       `/session - Info sesi aktif\n` +
       `/sessions - Daftar semua sesi\n` +
-      `/clear - Lepas sesi aktif\n\n` +
+      `/clear - Lepas sesi aktif\n` +
+      `/deletechat - Hapus chat/sesi (dengan konfirmasi)\n\n` +
       `<b>🤖 Model & Agent:</b>\n` +
       `/model - Kelola model\n` +
       `/agent - Kelola agent\n\n` +
@@ -782,6 +785,17 @@ async function cmdSessions(ctx) {
   }
 }
 bot.command("sessions", cmdSessions);
+
+// Hapus chat/sesi: buka picker hapus (ada konfirmasi sebelum benar-benar terhapus)
+async function cmdDeleteChat(ctx) {
+  try {
+    await openPicker(ctx, "sesdel");
+  } catch (err) {
+    await ctx.reply("❌ Error: " + err.message);
+  }
+}
+bot.command("deletechat", cmdDeleteChat);
+bot.command("hapuschat", cmdDeleteChat);
 
 bot.command("menu", (ctx) => ctx.replyWithHTML("<b>📍 Menu Utama</b>\n\nPilih:", mainMenuKeyboard));
 
@@ -924,6 +938,7 @@ bot.on("text", async (ctx) => {
   if (text === "🎭 Agent") return cmdAgent(ctx);
   if (text === "📜 Riwayat") return cmdHistory(ctx);
   if (text === "🎨 Stiker") return cmdStickerMenu(ctx);
+  if (text === "🗑 Hapus Chat") return cmdDeleteChat(ctx);
   if (text === "⚙️ Pengaturan") return cmdSettings(ctx);
   if (text === "❓ Bantuan") return cmdHelp(ctx);
 
@@ -1084,6 +1099,10 @@ bot.action(/^go_(session|model|agent|settings)$/, async (ctx) => {
 bot.action("go_sticker", async (ctx) => {
   await safeAnswer(ctx);
   await cmdStickerMenu(ctx);
+});
+bot.action("go_delete", async (ctx) => {
+  await safeAnswer(ctx);
+  await cmdDeleteChat(ctx);
 });
 bot.action("menu_close", closeMessage);
 

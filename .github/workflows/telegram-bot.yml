@@ -48,6 +48,7 @@ jobs:
       - name: Install OpenCode CLI (v2, dikunci versinya)
         run: |
           curl -fsSL https://opencode.ai/v2/install | bash -s -- --version 2.5.1
+          export PATH="$HOME/.opencode/bin:$PATH"
           echo "$HOME/.opencode/bin" >> "$GITHUB_PATH"
           opencode --version
 
