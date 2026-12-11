@@ -81,6 +81,20 @@ jobs:
           print("config written, base_url =", base_url, "| model =", cfg["model"])
           PY
 
+      - name: Cek secrets wajib
+        run: |
+          missing=""
+          if [ -z "$TELEGRAM_BOT_TOKEN" ]; then missing="$missing TELEGRAM_BOT_TOKEN"; fi
+          if [ -z "$OPENCODE_API_KEY" ]; then missing="$missing OPENCODE_API_KEY"; fi
+          if [ -n "$missing" ]; then
+            echo "::error::Secret berikut belum di-set:$missing — tambahkan di Settings → Secrets and variables → Actions (nama harus persis sama).Abort run."
+            exit 1
+          fi
+          if [ -z "$OPENCODE_PASSWORD" ]; then
+            echo "OPENCODE_PASSWORD=$(openssl rand -hex 16)" >> "$GITHUB_ENV"
+            echo "OPENCODE_SERVER_PASSWORD tidak di-set; password server dibuat otomatis khusus run ini (localhost saja)."
+          fi
+
       - name: Buat .env bot (dari secrets, tidak pernah masuk repo)
         run: |
           {
