@@ -886,7 +886,18 @@ async function callAgent({ sessionId, prompt, attachFiles, dirs, prefs, signal }
         await new Promise((r) => setTimeout(r, 2000));
         text = await lastAssistantText(sessionId);
       }
-      return { text: text.trim(), raw: { via: "prompt+wait" }, mode: "prompt" };
+      if (text.trim()) return { text: text.trim(), raw: { via: "prompt+wait" }, mode: "prompt" };
+      // Turn agent selesai tanpa teks (mis. berhenti di tool-call yang tidak
+      // didukung provider). Fallback: minta jawaban TEKS langsung via generate,
+      // tanpa primer tool, supaya prompt coding tetap terbalas.
+      console.warn("⚠️ prompt+wait selesai tanpa teks, fallback generate teks-langsung");
+      const genRaw = await generateChat(
+        sessionId,
+        prompt + "\n\n[Instruksi bot: jawab langsung dengan teks/kode lengkap di balasanmu. Jangan memanggil tool apa pun.]",
+        {},
+        signal
+      );
+      return { text: extractGenerateText(genRaw), raw: genRaw, mode: "prompt>generate" };
     } catch (e) {
       if (apiMode === "prompt" || !/^(404|405)\b|bukan JSON|HTML/.test(String(e.message))) throw e;
       console.warn("⚠️ /api/session/:id/prompt tidak tersedia, mencoba jalur lain:", String(e.message).slice(0, 120));
