@@ -108,6 +108,9 @@ jobs:
                       "auto:free": {"name": "Auto Router (free)", "modalities": {"input": ["text"], "output": ["text"]}},
                   },
               }
+          # BazaarLink jadi model utama bot bila key-nya tersedia.
+          if bazaarlink_key:
+              cfg["model"] = "bazaarlink/auto:free"
           with open(os.path.expanduser("~/.config/opencode/opencode.json"), "w") as f:
               json.dump(cfg, f, indent=2)
           print("config written, base_url =", base_url, "| model =", cfg["model"], "| bazaarlink_models =", len(cfg["provider"].get("bazaarlink", {}).get("models", {})))
