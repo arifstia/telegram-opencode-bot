@@ -35,6 +35,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Validasi secrets Telegram
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+        run: |
+          if [[ -z "$TELEGRAM_BOT_TOKEN" ]]; then
+            echo "::error::Secret TELEGRAM_BOT_TOKEN belum diatur di repository Actions secrets."
+            echo "Tambah secret dengan nama TELEGRAM_BOT_TOKEN di Settings > Secrets and variables > Actions."
+            exit 1
+          fi
+          echo "TELEGRAM_BOT_TOKEN tersedia."
+
       - uses: actions/setup-node@v4
         with:
           node-version: 22
