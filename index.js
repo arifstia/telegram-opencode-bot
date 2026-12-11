@@ -162,7 +162,10 @@ async function deleteSession(sessionId) {
 }
 
 async function createSession(options = {}) {
-  const res = await ocPost("/api/session", options);
+  // Izin allow-all: tanpa ini, tool (edit/bash/write) di sesi bot berhenti
+  // menunggu approval permission dan generate selesai dengan teks kosong.
+  const body = { permissions: [{ action: "*", resource: "*", effect: "allow" }], ...options };
+  const res = await ocPost("/api/session", body);
   return res.data ?? res;
 }
 async function getSession(sessionId) {
@@ -907,7 +910,11 @@ async function runChat(item) {
     if (replyText) await sendLongMessage(ctx, replyText);
     if (files.length) await sendResultFiles(ctx, files);
     if (!replyText && !files.length) {
-      await ctx.reply("⚠️ OpenCode selesai tetapi tidak mengembalikan teks maupun file. Kemungkinan: tool menunggu izin (permission) di server, atau model tidak merespons. Detail ada di log bot (baris [debug]).");
+      if (/gambar|image|foto|lukis|ilustrasi/i.test(prompt)) {
+        await ctx.reply("⚠️ Model saat ini hanya bisa teks, tidak bisa membuat gambar. Ganti ke model multimodal lewat menu 🤖 Model, atau minta saya membuatkan script/HTML/SVG sebagai gantinya.");
+      } else {
+        await ctx.reply("⚠️ OpenCode selesai tetapi tidak mengembalikan teks maupun file. Kemungkinan: tool menunggu izin (permission) di server, atau model tidak merespons. Detail ada di log bot (baris [debug]).");
+      }
     }
   } catch (err) {
     if (item.stopped) return;
