@@ -871,9 +871,21 @@ async function callAgent({ sessionId, prompt, attachFiles, dirs, prefs, signal }
       const promptFiles = (attachFiles || []).map((f) => ({ uri: pathToFileURL(f.path).href, name: f.name }));
       if (promptFiles.length) body.files = promptFiles;
       await ocPost(`/api/session/${sessionId}/prompt`, body, 120000, signal);
-      await ocPost(`/api/session/${sessionId}/wait`, {}, GENERATE_TIMEOUT_MS, signal);
+      // Di server 2.5.1 route wait yang benar: /api/experimental/session/:id/wait
+      // (path /api/session/:id/wait membalas 404). Coba experimental dulu.
+      try {
+        await ocPost(`/api/experimental/session/${sessionId}/wait`, {}, GENERATE_TIMEOUT_MS, signal);
+      } catch (waitErr) {
+        if (!/^(404|405)\b|bukan JSON|HTML/.test(String(waitErr.message))) throw waitErr;
+        await ocPost(`/api/session/${sessionId}/wait`, {}, GENERATE_TIMEOUT_MS, signal);
+      }
       apiMode = "prompt";
-      const text = await lastAssistantText(sessionId);
+      let text = await lastAssistantText(sessionId);
+      // Context kadang sedikit tertinggal sesaat setelah wait selesai.
+      for (let i = 0; i < 5 && !text.trim(); i++) {
+        await new Promise((r) => setTimeout(r, 2000));
+        text = await lastAssistantText(sessionId);
+      }
       return { text: text.trim(), raw: { via: "prompt+wait" }, mode: "prompt" };
     } catch (e) {
       if (apiMode === "prompt" || !/^(404|405)\b|bukan JSON|HTML/.test(String(e.message))) throw e;
