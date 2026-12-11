@@ -45,10 +45,11 @@ jobs:
       - name: Install dependency bot
         run: npm install
 
-      - name: Install OpenCode CLI
+      - name: Install OpenCode CLI (v2, dikunci versinya)
         run: |
-          curl -fsSL https://opencode.ai/install | bash
+          curl -fsSL https://opencode.ai/v2/install | bash -s -- --version 2.5.1
           echo "$HOME/.opencode/bin" >> "$GITHUB_PATH"
+          opencode --version
 
       - name: Buat config OpenCode (provider generik dari input + secret)
         env:

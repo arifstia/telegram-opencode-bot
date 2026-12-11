@@ -62,13 +62,22 @@ const busyChats = new Set(); // chat yang sedang menunggu balasan OpenCode
 // Timeout wajib: tanpa ini, satu request yang nyangkut bisa menggantung selamanya.
 const REQUEST_TIMEOUT_MS = 120000;
 
+async function parseJsonResponse(res) {
+  const ct = res.headers.get("content-type") || "";
+  if (ct.includes("text/html")) {
+    const snippet = (await res.text()).slice(0, 120).replace(/\s+/g, " ");
+    throw new Error(`Server membalas HTML (HTTP ${res.status}), bukan JSON — kemungkinan versi API OpenCode tidak cocok. Cuplikan: ${snippet}`);
+  }
+  return res.json();
+}
+
 async function ocGet(p) {
   const res = await fetch(`${OPENCODE_BASE_URL}${p}`, {
     headers: { Authorization: authHeader },
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
   if (!res.ok) throw new Error(`${res.status}: ${await res.text()}`);
-  return res.json();
+  return parseJsonResponse(res);
 }
 
 async function ocPost(p, body, timeoutMs = REQUEST_TIMEOUT_MS) {
@@ -83,7 +92,7 @@ async function ocPost(p, body, timeoutMs = REQUEST_TIMEOUT_MS) {
   });
   if (!res.ok) throw new Error(`${res.status}: ${await res.text()}`);
   if (res.status === 204) return {};
-  return res.json();
+  return parseJsonResponse(res);
 }
 
 async function ocDelete(p) {
